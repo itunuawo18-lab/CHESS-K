@@ -1162,9 +1162,24 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws: WebSocket) => {
+    const trackedWs = ws as WebSocket & { isAlive?: boolean };
+    trackedWs.isAlive = true;
+
+    ws.on('pong', () => {
+      trackedWs.isAlive = true;
+    });
+
     ws.on('message', async (raw) => {
+      trackedWs.isAlive = true;
       try {
         const msg = JSON.parse(String(raw));
+
+        if (msg.type === 'ping') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'pong' }));
+          }
+          return;
+        }
 
         // 1. Authenticate Socket
         if (msg.type === 'auth') {
@@ -1218,6 +1233,22 @@ async function startServer() {
         }
         const session = onlinePlayers.get(uid);
         if (!session) return;
+
+        if (msg.type === 'update_presence') {
+          const nextUsername = String(msg.username || '').trim().slice(0, 32);
+          const nextRating = Number(msg.rating);
+          let changed = false;
+          if (nextUsername && nextUsername !== session.username) {
+            session.username = nextUsername;
+            changed = true;
+          }
+          if (Number.isFinite(nextRating) && nextRating > 0 && nextRating !== session.rating) {
+            session.rating = nextRating;
+            changed = true;
+          }
+          if (changed) broadcastOnlinePlayers();
+          return;
+        }
 
         // 2. Matchmaking Queue
         if (msg.type === 'join_queue') {
@@ -1606,6 +1637,25 @@ async function startServer() {
         broadcastOnlinePlayers();
       }
     });
+  });
+
+  // 25s WebSocket keepalive heartbeat so proxies do not close idle match connections
+  const wsHeartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      const tracked = client as WebSocket & { isAlive?: boolean };
+      if (tracked.isAlive === false) {
+        client.terminate();
+        continue;
+      }
+      tracked.isAlive = false;
+      if (client.readyState === WebSocket.OPEN) {
+        client.ping();
+      }
+    }
+  }, 25000);
+
+  wss.on('close', () => {
+    clearInterval(wsHeartbeat);
   });
 
   // Authoritative 1-second clock checker only when active rooms exist
