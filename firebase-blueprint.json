@@ -1,0 +1,408 @@
+{
+  "entities": {
+    "Player": {
+      "title": "Player",
+      "description": "Public chess profile and competitive statistics for a registered player.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "usernameLower": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "country": { "type": "string", "maxLength": 64 },
+        "bio": { "type": "string", "maxLength": 400 },
+        "rating": { "type": "number" },
+        "blitzRating": { "type": "number" },
+        "rapidRating": { "type": "number" },
+        "classicalRating": { "type": "number" },
+        "gamesPlayed": { "type": "number" },
+        "wins": { "type": "number" },
+        "losses": { "type": "number" },
+        "draws": { "type": "number" },
+        "winStreak": { "type": "number" },
+        "bestWinStreak": { "type": "number" },
+        "leaguePoints": { "type": "number" },
+        "rewardBalance": { "type": "number" },
+        "isOnline": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "usernameLower", "rating", "gamesPlayed", "wins", "losses", "draws", "leaguePoints", "rewardBalance", "joinedAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private account record containing PII, role flags, and user preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["player", "moderator", "admin"] },
+        "banned": { "type": "boolean" },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "boardTheme": { "type": "string", "enum": ["walnut", "slate", "emerald"] },
+        "soundEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "banned", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authoritative administrator privilege marker document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "Game": {
+      "title": "Game",
+      "description": "Real-time or completed online chess match.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "whiteId": { "type": "string", "maxLength": 128 },
+        "whiteUsername": { "type": "string", "maxLength": 32 },
+        "whiteRating": { "type": "number" },
+        "blackId": { "type": "string", "maxLength": 128 },
+        "blackUsername": { "type": "string", "maxLength": 32 },
+        "blackRating": { "type": "number" },
+        "timeControl": { "type": "string", "enum": ["blitz", "rapid", "classical"] },
+        "initialSeconds": { "type": "number" },
+        "incrementSeconds": { "type": "number" },
+        "fen": { "type": "string", "maxLength": 200 },
+        "pgn": { "type": "string", "maxLength": 8000 },
+        "moves": { "type": "array" },
+        "turn": { "type": "string", "enum": ["w", "b"] },
+        "status": { "type": "string", "enum": ["waiting", "active", "completed", "aborted"] },
+        "result": { "type": "string", "enum": ["1-0", "0-1", "1/2-1/2", "*"] },
+        "winnerId": { "type": "string", "maxLength": 128 },
+        "termination": { "type": "string", "maxLength": 48 },
+        "whiteTimeMs": { "type": "number" },
+        "blackTimeMs": { "type": "number" },
+        "drawOfferBy": { "type": "string", "maxLength": 128 },
+        "rewardsProcessed": { "type": "boolean" },
+        "tournamentId": { "type": "string", "maxLength": 128 },
+        "clubId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "whiteId", "whiteUsername", "timeControl", "initialSeconds", "incrementSeconds", "fen", "moves", "turn", "status", "result", "whiteTimeMs", "blackTimeMs", "rewardsProcessed", "createdAt", "updatedAt"]
+    },
+    "Club": {
+      "title": "Club",
+      "description": "Player-created chess club with membership and leaderboards.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "nameLower": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 600 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUsername": { "type": "string", "maxLength": 32 },
+        "memberCount": { "type": "number" },
+        "clubPoints": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "nameLower", "description", "ownerId", "ownerUsername", "memberCount", "clubPoints", "isPublic", "createdAt", "updatedAt"]
+    },
+    "ClubMember": {
+      "title": "ClubMember",
+      "description": "Membership record linking a player to a club with a role.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clubId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 32 },
+        "rating": { "type": "number" },
+        "role": { "type": "string", "enum": ["owner", "moderator", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clubId", "uid", "username", "role", "joinedAt"]
+    },
+    "ClubMessage": {
+      "title": "ClubMessage",
+      "description": "Discussion post inside a club.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clubId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUsername": { "type": "string", "maxLength": 32 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clubId", "authorId", "authorUsername", "content", "createdAt"]
+    },
+    "ClubAnnouncement": {
+      "title": "ClubAnnouncement",
+      "description": "Official announcement from club owner or moderator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clubId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUsername": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clubId", "authorId", "authorUsername", "title", "body", "createdAt"]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Scheduled competitive chess tournament.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 600 },
+        "format": { "type": "string", "enum": ["swiss", "round_robin", "knockout"] },
+        "timeControl": { "type": "string", "enum": ["blitz", "rapid", "classical"] },
+        "initialSeconds": { "type": "number" },
+        "incrementSeconds": { "type": "number" },
+        "maxPlayers": { "type": "number" },
+        "playerCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["upcoming", "active", "completed"] },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorUsername": { "type": "string", "maxLength": 32 },
+        "winnerId": { "type": "string", "maxLength": 128 },
+        "winnerUsername": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "format", "timeControl", "initialSeconds", "incrementSeconds", "maxPlayers", "playerCount", "status", "startDate", "endDate", "createdBy", "creatorUsername", "createdAt", "updatedAt"]
+    },
+    "TournamentPlayer": {
+      "title": "TournamentPlayer",
+      "description": "Registered participant and standings entry in a tournament.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 32 },
+        "rating": { "type": "number" },
+        "points": { "type": "number" },
+        "wins": { "type": "number" },
+        "draws": { "type": "number" },
+        "losses": { "type": "number" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tournamentId", "uid", "username", "rating", "points", "wins", "draws", "losses", "joinedAt"]
+    },
+    "TournamentPairing": {
+      "title": "TournamentPairing",
+      "description": "Generated round pairing inside a tournament.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "round": { "type": "number" },
+        "whiteId": { "type": "string", "maxLength": 128 },
+        "whiteUsername": { "type": "string", "maxLength": 32 },
+        "blackId": { "type": "string", "maxLength": 128 },
+        "blackUsername": { "type": "string", "maxLength": 32 },
+        "gameId": { "type": "string", "maxLength": 128 },
+        "result": { "type": "string", "enum": ["1-0", "0-1", "1/2-1/2", "*"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tournamentId", "round", "whiteId", "whiteUsername", "blackId", "blackUsername", "result", "createdAt"]
+    },
+    "League": {
+      "title": "League",
+      "description": "Seasonal competitive league division.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "season": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "division": { "type": "string", "enum": ["Bronze", "Silver", "Gold", "Diamond", "Grandmaster"] },
+        "tierOrder": { "type": "number" },
+        "promotionCount": { "type": "number" },
+        "relegationCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["upcoming", "active", "completed"] },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "season", "division", "tierOrder", "promotionCount", "relegationCount", "status", "startDate", "endDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LeagueMember": {
+      "title": "LeagueMember",
+      "description": "Player standing in a league division.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leagueId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 32 },
+        "rating": { "type": "number" },
+        "matchPoints": { "type": "number" },
+        "wins": { "type": "number" },
+        "draws": { "type": "number" },
+        "losses": { "type": "number" },
+        "gamesPlayed": { "type": "number" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "leagueId", "uid", "username", "rating", "matchPoints", "wins", "draws", "losses", "gamesPlayed", "joinedAt", "updatedAt"]
+    },
+    "Award": {
+      "title": "Award",
+      "description": "Achievement definition and earning rule.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 240 },
+        "criteriaType": { "type": "string", "enum": ["wins", "blitz_wins", "tournament_wins", "win_streak", "club_champion", "games_played"] },
+        "threshold": { "type": "number" },
+        "rewardPoints": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "title", "description", "criteriaType", "threshold", "rewardPoints", "createdAt"]
+    },
+    "PlayerAward": {
+      "title": "PlayerAward",
+      "description": "Award granted to a player upon meeting verified criteria.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "awardId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 48 },
+        "title": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 240 },
+        "awardedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "awardId", "code", "title", "description", "awardedAt"]
+    },
+    "RewardTransaction": {
+      "title": "RewardTransaction",
+      "description": "Immutable server-validated ledger of Blitz reward points.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gameId": { "type": "string", "maxLength": 128 },
+        "awardId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "enum": ["match_win", "match_draw", "award_bonus", "tournament_prize", "admin_adjustment"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "amount", "reason", "type", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification triggered by real platform events.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["friend_request", "match_invite", "tournament", "club_invite", "club_announcement", "award", "league"] },
+        "title": { "type": "string", "maxLength": 100 },
+        "message": { "type": "string", "maxLength": 300 },
+        "linkTab": { "type": "string", "maxLength": 32 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "type", "title", "message", "read", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend connection request between two registered players.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUsername": { "type": "string", "maxLength": 32 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUsername": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "participants": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fromUid", "fromUsername", "toUid", "toUsername", "status", "participants", "createdAt", "updatedAt"]
+    },
+    "MatchInvitation": {
+      "title": "MatchInvitation",
+      "description": "Direct match or club invitation sent from one player to another.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["match", "club"] },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUsername": { "type": "string", "maxLength": 32 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUsername": { "type": "string", "maxLength": 32 },
+        "timeControl": { "type": "string", "maxLength": 24 },
+        "initialSeconds": { "type": "number" },
+        "incrementSeconds": { "type": "number" },
+        "clubId": { "type": "string", "maxLength": 128 },
+        "clubName": { "type": "string", "maxLength": 64 },
+        "gameId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "fromUid", "fromUsername", "toUid", "toUsername", "status", "createdAt", "updatedAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Moderation report submitted for admin review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUsername": { "type": "string", "maxLength": 32 },
+        "targetType": { "type": "string", "enum": ["player", "club", "game"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "resolvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterId", "reporterUsername", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/players/{uid}": { "schema": { "$ref": "#/entities/Player" }, "description": "Public chess player profiles and stats." },
+    "/users_private/{uid}": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Private user account data and preferences." },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Authoritative admin records." },
+    "/games/{gameId}": { "schema": { "$ref": "#/entities/Game" }, "description": "Online chess matches and move histories." },
+    "/clubs/{clubId}": { "schema": { "$ref": "#/entities/Club" }, "description": "Chess clubs." },
+    "/club_members/{memberDocId}": { "schema": { "$ref": "#/entities/ClubMember" }, "description": "Club membership and roles." },
+    "/clubs/{clubId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ClubMessage" }, "description": "Club discussion messages." },
+    "/clubs/{clubId}/announcements/{announcementId}": { "schema": { "$ref": "#/entities/ClubAnnouncement" }, "description": "Club announcements." },
+    "/tournaments/{tournamentId}": { "schema": { "$ref": "#/entities/Tournament" }, "description": "Chess tournaments." },
+    "/tournament_players/{docId}": { "schema": { "$ref": "#/entities/TournamentPlayer" }, "description": "Tournament registrations and standings." },
+    "/tournaments/{tournamentId}/pairings/{pairingId}": { "schema": { "$ref": "#/entities/TournamentPairing" }, "description": "Tournament round pairings." },
+    "/leagues/{leagueId}": { "schema": { "$ref": "#/entities/League" }, "description": "Seasonal leagues." },
+    "/league_members/{docId}": { "schema": { "$ref": "#/entities/LeagueMember" }, "description": "League standings." },
+    "/awards/{awardId}": { "schema": { "$ref": "#/entities/Award" }, "description": "Award definitions." },
+    "/player_awards/{docId}": { "schema": { "$ref": "#/entities/PlayerAward" }, "description": "Earned player awards." },
+    "/reward_transactions/{txId}": { "schema": { "$ref": "#/entities/RewardTransaction" }, "description": "Server-granted Blitz reward transactions." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications." },
+    "/friend_requests/{requestId}": { "schema": { "$ref": "#/entities/FriendRequest" }, "description": "Friend requests and friendships." },
+    "/match_invitations/{inviteId}": { "schema": { "$ref": "#/entities/MatchInvitation" }, "description": "Direct match and club invitations." },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "User moderation reports." }
+  }
+}

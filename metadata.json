@@ -1,0 +1,6 @@
+{
+  "name": "Chess Kingdom",
+  "description": "Online multiplayer chess community with live rated matches, clubs, seasonal leagues, tournaments, awards, and Blitz rewards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
