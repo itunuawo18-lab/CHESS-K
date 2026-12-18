@@ -14,7 +14,7 @@ import {
 import { Award, Coins, Trophy, Users, Bell, ArrowRight } from 'lucide-react';
 
 interface DashboardViewProps {
-  onNavigate: (view: AppView) => void;
+  onNavigate: (view: AppView, gameId?: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
@@ -187,7 +187,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   </div>
                   <button
                     type="button"
-                    onClick={() => onNavigate('play')}
+                    onClick={() => onNavigate('play', g.id)}
                     className="text-xs font-medium text-amber-600 dark:text-amber-500 hover:underline"
                   >
                     Open in Arena

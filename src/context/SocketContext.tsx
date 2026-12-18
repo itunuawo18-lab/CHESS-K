@@ -102,10 +102,15 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (current?.id === g.id) {
       if (nextLen > prevLen) {
         const lastSan = g.moves[nextLen - 1] || '';
-        const c = new Chess(g.fen);
+        let inCheck = false;
+        try {
+          inCheck = new Chess(g.fen).inCheck();
+        } catch {
+          inCheck = false;
+        }
         if (g.status === 'completed') {
           playGameEndSound(soundEnabledRef.current);
-        } else if (c.inCheck()) {
+        } else if (inCheck) {
           playCheckSound(soundEnabledRef.current);
         } else if (lastSan.includes('x')) {
           playCaptureSound(soundEnabledRef.current);
@@ -609,11 +614,15 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const clearActiveGame = () => {
-    if (activeGameRef.current?.id && activeGameRef.current.status !== 'waiting') {
-      dismissedGameIdsRef.current.add(activeGameRef.current.id);
+    const prevId = activeGameRef.current?.id;
+    if (prevId && activeGameRef.current?.status !== 'waiting') {
+      dismissedGameIdsRef.current.add(prevId);
     }
     prevMovesLenRef.current = 0;
     setActiveGame(null);
+    if (prevId && firebaseUserRef.current?.emailVerified) {
+      sendPayload({ type: 'leave_game', gameId: prevId });
+    }
   };
 
   const sendMove = (gameId: string, from: string, to: string, promotion?: string) => {

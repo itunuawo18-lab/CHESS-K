@@ -45,12 +45,12 @@ export const AdminView: React.FC = () => {
     setIamRequired(false);
     try {
       const res = await authFetch('/api/admin/overview');
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === 'FIRESTORE_IAM_REQUIRED') {
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        if (data?.code === 'FIRESTORE_IAM_REQUIRED') {
           setIamRequired(true);
         }
-        throw new Error(data.error || 'Failed to load admin overview.');
+        throw new Error(data?.error || `Failed to load admin overview (HTTP ${res.status}).`);
       }
       setOverview(data);
     } catch (err) {
@@ -82,10 +82,10 @@ export const AdminView: React.FC = () => {
     setNotice(null);
     try {
       const res = await authFetch('/api/admin/bootstrap', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === 'FIRESTORE_IAM_REQUIRED') setIamRequired(true);
-        throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        if (data?.code === 'FIRESTORE_IAM_REQUIRED') setIamRequired(true);
+        throw new Error(data?.error || `Bootstrap failed (HTTP ${res.status}).`);
       }
       setNotice('Admin record and standard award definitions verified in Firestore.');
       await loadOverview();
@@ -109,8 +109,8 @@ export const AdminView: React.FC = () => {
           tierOrder: tierMap[leagueDiv],
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(data?.error || `Failed to create league (HTTP ${res.status}).`);
       setLeagueName('');
       setNotice(`League "${data.league.name}" created.`);
       await loadOverview();
@@ -135,8 +135,8 @@ export const AdminView: React.FC = () => {
           rewardPoints: Number(awardPoints),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(data?.error || `Failed to create award (HTTP ${res.status}).`);
       setAwardCode('');
       setAwardTitle('');
       setAwardDesc('');
@@ -152,8 +152,8 @@ export const AdminView: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ role }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `Role update failed (HTTP ${res.status}).`);
       setNotice(`Updated role for ${uid} to ${role}.`);
       await loadOverview();
     } catch (err) {
@@ -167,8 +167,8 @@ export const AdminView: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ banned }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `Ban update failed (HTTP ${res.status}).`);
       setNotice(`User ${uid} ${banned ? 'banned' : 'unbanned'}.`);
       await loadOverview();
     } catch (err) {
@@ -182,8 +182,8 @@ export const AdminView: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ status }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `Failed to resolve report (HTTP ${res.status}).`);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to resolve report.');

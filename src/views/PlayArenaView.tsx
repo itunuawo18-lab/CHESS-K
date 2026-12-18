@@ -558,11 +558,25 @@ export const PlayArenaView: React.FC<{ initialGameId?: string | null }> = ({ ini
     const elapsed = hadMoves ? Math.max(0, now - botClockRef.current.at) : 0;
     if (botUserColor === 'w') {
       const rem = Math.max(0, botClockRef.current.whiteMs - elapsed);
+      if (hadMoves && rem <= 0) {
+        botClockRef.current = { ...botClockRef.current, whiteMs: 0, at: now };
+        setBotWhiteMs(0);
+        playGameEndSound(soundEnabled);
+        setBotStatusText(`${selectedBot.name} wins on time`);
+        return;
+      }
       const updated = rem + (hadMoves ? botIncrementSec * 1000 : 0);
       botClockRef.current = { whiteMs: updated, blackMs: botClockRef.current.blackMs, at: now };
       setBotWhiteMs(updated);
     } else {
       const rem = Math.max(0, botClockRef.current.blackMs - elapsed);
+      if (rem <= 0) {
+        botClockRef.current = { ...botClockRef.current, blackMs: 0, at: now };
+        setBotBlackMs(0);
+        playGameEndSound(soundEnabled);
+        setBotStatusText(`${selectedBot.name} wins on time`);
+        return;
+      }
       const updated = rem + botIncrementSec * 1000;
       botClockRef.current = { whiteMs: botClockRef.current.whiteMs, blackMs: updated, at: now };
       setBotBlackMs(updated);
@@ -1472,6 +1486,27 @@ export const PlayArenaView: React.FC<{ initialGameId?: string | null }> = ({ ini
             )}
 
             {/* Live Match Action Controls */}
+            {showingLiveGame && activeGame?.status === 'waiting' && activeGame.whiteId === firebaseUser?.uid && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await updateDoc(doc(db, 'games', activeGame.id), {
+                      status: 'aborted',
+                      termination: 'aborted',
+                      updatedAt: new Date().toISOString(),
+                    });
+                  } catch {
+                    // Proceed back to lobby even if already aborted
+                  }
+                  clearActiveGame();
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-medium"
+              >
+                Cancel Waiting Table
+              </button>
+            )}
+
             {showingLiveGame && activeGame?.status === 'active' && myColor && (
               <div className="flex flex-wrap gap-3">
                 <button
@@ -1521,7 +1556,10 @@ export const PlayArenaView: React.FC<{ initialGameId?: string | null }> = ({ ini
                 {!botStatusText && (
                   <button
                     type="button"
-                    onClick={() => setBotStatusText(`Resigned vs ${selectedBot.name}`)}
+                    onClick={() => {
+                      playGameEndSound(soundEnabled);
+                      setBotStatusText(`Resigned vs ${selectedBot.name}`);
+                    }}
                     className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium"
                   >
                     <Flag className="w-4 h-4" />

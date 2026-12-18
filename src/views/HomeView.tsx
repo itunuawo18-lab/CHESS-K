@@ -34,6 +34,13 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
   const [tacticStep, setTacticStep] = useState(0);
   const [tacticStatus, setTacticStatus] = useState<'playing' | 'wrong' | 'solved'>('playing');
   const [tacticLastMove, setTacticLastMove] = useState<{ from: string; to: string } | null>(null);
+  const replyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (replyTimerRef.current) clearTimeout(replyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -91,7 +98,9 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
 
     const replyUci = dailyPuzzle.solution[nextStep];
     setTacticStep(nextStep);
-    setTimeout(() => {
+    if (replyTimerRef.current) clearTimeout(replyTimerRef.current);
+    replyTimerRef.current = setTimeout(() => {
+      replyTimerRef.current = null;
       const replyChess = new Chess(chess.fen());
       const rm = replyChess.move({
         from: replyUci.slice(0, 2),
@@ -109,6 +118,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
   };
 
   const resetDailyTactic = () => {
+    if (replyTimerRef.current) {
+      clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
     setTacticFen(dailyPuzzle.fen);
     setTacticStep(0);
     setTacticStatus('playing');

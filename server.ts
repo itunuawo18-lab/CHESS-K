@@ -1063,6 +1063,22 @@ async function processPlayerRealtimeMessage(
     return { events, game: serialized };
   }
 
+  if (msg.type === 'leave_game') {
+    const targetId = String(msg.gameId || '');
+    if (!targetId || session.activeGameId === targetId) {
+      session.activeGameId = undefined;
+      if (session.status === 'in_game') {
+        session.status = 'idle';
+      }
+      broadcastOnlinePlayers();
+    }
+    if (targetId && senderWs) {
+      const room = liveGames.get(targetId);
+      room?.sockets.delete(senderWs);
+    }
+    return { events };
+  }
+
   if (msg.type === 'move') {
     const room = await loadOrGetRoom(String(msg.gameId || ''));
     if (!room || room.status !== 'active') {

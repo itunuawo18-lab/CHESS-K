@@ -27,7 +27,11 @@ const ChessKingdomShell: React.FC = () => {
   const lastAutoNavGameRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (activeGame && activeGame.status === 'active' && lastAutoNavGameRef.current !== activeGame.id) {
+    if (!activeGame) {
+      lastAutoNavGameRef.current = null;
+      return;
+    }
+    if (activeGame.status === 'active' && lastAutoNavGameRef.current !== activeGame.id) {
       lastAutoNavGameRef.current = activeGame.id;
       setView('play');
       setMobileOpen(false);

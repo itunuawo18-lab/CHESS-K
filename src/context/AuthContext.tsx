@@ -208,7 +208,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       },
       (err) => {
-        handleFirestoreError(err, OperationType.GET, `users_private/${uid}`);
+        console.error('Private user profile listener error:', err.message);
       }
     );
 
@@ -222,7 +222,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       },
       (err) => {
-        handleFirestoreError(err, OperationType.GET, `players/${uid}`);
+        console.error('Player profile listener error:', err.message);
       }
     );
 
@@ -373,7 +373,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await updateDoc(doc(db, 'players', firebaseUser.uid), cleanPatch);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `players/${firebaseUser.uid}`);
+      throw new Error(err instanceof Error ? err.message : 'Unable to save profile changes.');
     }
   };
 
@@ -381,15 +381,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!auth.currentUser) {
       throw new Error('Authentication required.');
     }
-    const token = await auth.currentUser.getIdToken();
-    return fetch(url, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options.headers || {}),
-        Authorization: `Bearer ${token}`,
-      },
-    });
+    const doFetch = async (forceRefresh: boolean) => {
+      const token = await auth.currentUser!.getIdToken(forceRefresh);
+      return fetch(url, {
+        ...options,
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(options.headers || {}),
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    };
+    const res = await doFetch(false);
+    if (res.status === 401) {
+      return doFetch(true);
+    }
+    return res;
   }, []);
 
   return (

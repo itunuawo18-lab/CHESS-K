@@ -200,8 +200,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({ onNavigate }) 
     setStatusMsg(null);
     try {
       const res = await authFetch(`/api/tournaments/${selected.id}/generate-round`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to generate pairings.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to generate pairings (HTTP ${res.status}).`);
+      }
       setStatusMsg(`Round ${data.round} pairings generated (${data.pairings.length} matches).`);
       await loadTournaments();
       await loadDetails({ ...selected, status: 'active' });
@@ -216,8 +218,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({ onNavigate }) 
     setStatusMsg(null);
     try {
       const res = await authFetch(`/api/tournaments/${selected.id}/complete`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to complete tournament.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to complete tournament (HTTP ${res.status}).`);
+      }
       setStatusMsg(
         data.winner
           ? `Tournament completed. Champion: ${data.winner.username} (+100 Blitz Points)`

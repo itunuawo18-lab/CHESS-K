@@ -51,13 +51,24 @@ export const PuzzlesView: React.FC = () => {
   const [status, setStatus] = useState<'playing' | 'wrong' | 'solved'>('playing');
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [hintLevel, setHintLevel] = useState<0 | 1 | 2>(0);
+  const replyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (replyTimerRef.current) {
+      clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
     setFen(currentPuzzle.fen);
     setStepIdx(0);
     setStatus('playing');
     setLastMove(null);
     setHintLevel(0);
+    return () => {
+      if (replyTimerRef.current) {
+        clearTimeout(replyTimerRef.current);
+        replyTimerRef.current = null;
+      }
+    };
   }, [currentPuzzle.id]);
 
   useEffect(() => {
@@ -132,7 +143,9 @@ export const PuzzlesView: React.FC = () => {
     // Play automatic opponent reply after realistic pause
     const replyUci = currentPuzzle.solution[nextStep];
     setStepIdx(nextStep);
-    setTimeout(() => {
+    if (replyTimerRef.current) clearTimeout(replyTimerRef.current);
+    replyTimerRef.current = setTimeout(() => {
+      replyTimerRef.current = null;
       const nextChess = new Chess(chess.fen());
       const replyMove = nextChess.move({
         from: replyUci.slice(0, 2),
@@ -151,6 +164,10 @@ export const PuzzlesView: React.FC = () => {
   };
 
   const resetCurrentPuzzle = () => {
+    if (replyTimerRef.current) {
+      clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
     setFen(currentPuzzle.fen);
     setStepIdx(0);
     setStatus('playing');
