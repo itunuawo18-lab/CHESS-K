@@ -12,6 +12,7 @@ interface SocketContextValue {
   activeGame: ChessGame | null;
   iamError: string | null;
   socketError: string | null;
+  clearSocketError: () => void;
   joinQueue: (timeControl: TimeControlCategory, initialSeconds: number, incrementSeconds: number) => void;
   leaveQueue: () => void;
   joinGameRoom: (gameId: string, gameInit?: ChessGame) => void;
@@ -193,12 +194,12 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setConnected(authenticatedRef.current || httpHealthy);
     };
 
-    const syncViaHttp = async () => {
+    const syncViaHttp = async (forceRefreshToken = false): Promise<void> => {
       if (cancelled) return;
       const currentUser = firebaseUserRef.current;
       if (!currentUser || !currentUser.emailVerified) return;
       try {
-        const token = await currentUser.getIdToken();
+        const token = await currentUser.getIdToken(forceRefreshToken);
         if (cancelled) return;
         const profile = playerProfileRef.current;
         const username =
@@ -217,9 +218,20 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             Authorization: `Bearer ${token}`,
           },
         });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (cancelled || !data?.ok) return;
+        if (res.status === 401 && !forceRefreshToken) {
+          return syncViaHttp(true);
+        }
+        if (!res.ok) {
+          httpHealthy = false;
+          updateConnectedState();
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (cancelled || !data?.ok) {
+          httpHealthy = false;
+          updateConnectedState();
+          return;
+        }
 
         httpHealthy = true;
         setSocketError(null);
@@ -253,7 +265,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
       } catch {
-        // Ignore transient network poll failures
+        httpHealthy = false;
+        updateConnectedState();
       }
     };
 
@@ -454,6 +467,61 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [playerProfile?.username, playerProfile?.rating]);
 
+  const postRealtimeAction = useCallback(
+    async (
+      payload: Record<string, unknown>,
+      attempt = 0,
+      forceRefreshToken = false
+    ): Promise<Record<string, unknown>> => {
+      const currentUser = firebaseUserRef.current;
+      if (!currentUser || !currentUser.emailVerified) {
+        throw new Error('Sign in with a verified email account to play online.');
+      }
+
+      const token = await currentUser.getIdToken(forceRefreshToken);
+      const profile = playerProfileRef.current;
+
+      let res: Response;
+      try {
+        res = await fetch('/api/realtime/action', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            ...payload,
+            username:
+              profile?.username || currentUser.displayName || currentUser.email?.split('@')[0] || 'Player',
+            rating: profile?.rating || 1200,
+          }),
+        });
+      } catch {
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+          return postRealtimeAction(payload, attempt + 1, forceRefreshToken);
+        }
+        throw new Error('Unable to reach match server. Please check your connection and try again.');
+      }
+
+      if (res.status === 401 && !forceRefreshToken) {
+        return postRealtimeAction(payload, attempt, true);
+      }
+
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok || !data) {
+        if (attempt < 2 && (res.status >= 500 || res.status === 404 || !data)) {
+          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+          return postRealtimeAction(payload, attempt + 1, forceRefreshToken);
+        }
+        throw new Error((data?.error as string) || 'Unable to reach match server. Please try again.');
+      }
+
+      return data;
+    },
+    []
+  );
+
   const sendPayload = useCallback(
     (payload: Record<string, unknown>) => {
       const ws = wsRef.current;
@@ -474,47 +542,28 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       void (async () => {
         try {
-          const token = await currentUser.getIdToken();
-          const profile = playerProfileRef.current;
-          const res = await fetch('/api/realtime/action', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              ...payload,
-              username:
-                profile?.username || currentUser.displayName || currentUser.email?.split('@')[0] || 'Player',
-              rating: profile?.rating || 1200,
-            }),
-          });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            setSocketError(data?.error || 'Unable to reach match server. Please try again.');
-            return;
-          }
+          const data = await postRealtimeAction(payload);
           setConnected(true);
-          if (Array.isArray(data?.players)) {
-            setOnlinePlayers(data.players);
+          if (Array.isArray(data.players)) {
+            setOnlinePlayers(data.players as OnlinePlayer[]);
           }
-          if (typeof data?.inQueue === 'boolean') {
+          if (typeof data.inQueue === 'boolean') {
             setInQueue(data.inQueue);
-            setQueueLabel(data.queueLabel || null);
+            setQueueLabel((data.queueLabel as string) || null);
           }
-          if (Array.isArray(data?.events)) {
+          if (Array.isArray(data.events)) {
             for (const evt of data.events) {
               applyServerMessage(evt as Record<string, unknown>);
             }
-          } else if (data?.game) {
+          } else if (data.game) {
             applyGameUpdate(data.game as ChessGame, false);
           }
-        } catch {
-          setSocketError('Unable to reach match server. Please check your connection and try again.');
+        } catch (err) {
+          setSocketError(err instanceof Error ? err.message : 'Unable to reach match server. Please try again.');
         }
       })();
     },
-    [applyGameUpdate, applyServerMessage]
+    [applyGameUpdate, applyServerMessage, postRealtimeAction]
   );
 
   const joinQueue = (timeControl: TimeControlCategory, initialSeconds: number, incrementSeconds: number) => {
@@ -562,35 +611,27 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }): Promise<ChessGame | null> => {
     const currentUser = firebaseUserRef.current;
     if (!currentUser || !currentUser.emailVerified) return null;
-    const token = await currentUser.getIdToken();
-    const profile = playerProfileRef.current;
-    const res = await fetch('/api/realtime/action', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        type: 'accept_match_invite',
-        inviteId: invite.id,
-        fromUid: invite.fromUid,
-        fromUsername: invite.fromUsername,
-        timeControl: invite.timeControl || 'blitz',
-        initialSeconds: invite.initialSeconds || 300,
-        incrementSeconds: invite.incrementSeconds || 2,
-        username: profile?.username || currentUser.displayName || 'Player',
-        rating: profile?.rating || 1200,
-      }),
+    const data = await postRealtimeAction({
+      type: 'accept_match_invite',
+      inviteId: invite.id,
+      fromUid: invite.fromUid,
+      fromUsername: invite.fromUsername,
+      timeControl: invite.timeControl || 'blitz',
+      initialSeconds: invite.initialSeconds || 300,
+      incrementSeconds: invite.incrementSeconds || 2,
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.game) {
-      throw new Error(data?.error || 'Unable to start invited match.');
+    if (!data?.game) {
+      throw new Error((data?.error as string) || 'Unable to start invited match.');
     }
     const createdGame = data.game as ChessGame;
     dismissedGameIdsRef.current.delete(createdGame.id);
     applyGameUpdate(createdGame, true);
     return createdGame;
   };
+
+  const clearSocketError = useCallback(() => {
+    setSocketError(null);
+  }, []);
 
   return (
     <SocketContext.Provider
@@ -602,6 +643,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         activeGame,
         iamError,
         socketError,
+        clearSocketError,
         joinQueue,
         leaveQueue,
         joinGameRoom,

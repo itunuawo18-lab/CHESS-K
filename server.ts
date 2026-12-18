@@ -1064,8 +1064,13 @@ async function processPlayerRealtimeMessage(
   }
 
   if (msg.type === 'move') {
-    const room = liveGames.get(String(msg.gameId || ''));
+    const room = await loadOrGetRoom(String(msg.gameId || ''));
     if (!room || room.status !== 'active') return { events };
+    if (senderWs) room.sockets.add(senderWs);
+    if (uid === room.whiteId || uid === room.blackId) {
+      session.activeGameId = room.id;
+      session.status = 'in_game';
+    }
 
     const turn = room.chess.turn();
     if ((turn === 'w' && uid !== room.whiteId) || (turn === 'b' && uid !== room.blackId)) {
@@ -1171,7 +1176,7 @@ async function processPlayerRealtimeMessage(
   }
 
   if (msg.type === 'resign') {
-    const room = liveGames.get(String(msg.gameId || ''));
+    const room = await loadOrGetRoom(String(msg.gameId || ''));
     if (!room || room.status !== 'active') return { events };
     if (uid !== room.whiteId && uid !== room.blackId) return { events };
     const result = uid === room.whiteId ? '0-1' : '1-0';
@@ -1183,7 +1188,7 @@ async function processPlayerRealtimeMessage(
   }
 
   if (msg.type === 'offer_draw') {
-    const room = liveGames.get(String(msg.gameId || ''));
+    const room = await loadOrGetRoom(String(msg.gameId || ''));
     if (!room || room.status !== 'active') return { events };
     if (uid !== room.whiteId && uid !== room.blackId) return { events };
     room.drawOfferBy = uid;
@@ -1195,7 +1200,7 @@ async function processPlayerRealtimeMessage(
   }
 
   if (msg.type === 'accept_draw') {
-    const room = liveGames.get(String(msg.gameId || ''));
+    const room = await loadOrGetRoom(String(msg.gameId || ''));
     if (!room || room.status !== 'active') return { events };
     if ((uid !== room.whiteId && uid !== room.blackId) || !room.drawOfferBy || room.drawOfferBy === uid) {
       return { events };
@@ -1207,7 +1212,7 @@ async function processPlayerRealtimeMessage(
   }
 
   if (msg.type === 'decline_draw') {
-    const room = liveGames.get(String(msg.gameId || ''));
+    const room = await loadOrGetRoom(String(msg.gameId || ''));
     if (!room || room.status !== 'active') return { events };
     if (uid !== room.whiteId && uid !== room.blackId) return { events };
     room.drawOfferBy = '';
@@ -1218,7 +1223,7 @@ async function processPlayerRealtimeMessage(
   }
 
   if (msg.type === 'chat_message') {
-    const room = liveGames.get(String(msg.gameId || ''));
+    const room = await loadOrGetRoom(String(msg.gameId || ''));
     if (!room) return { events };
     if (uid !== room.whiteId && uid !== room.blackId) return { events };
     const cleanText = String(msg.text || '').trim().slice(0, 220);
