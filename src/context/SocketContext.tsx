@@ -214,6 +214,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           params.set('gameId', currentGame.id);
         }
         const res = await fetch(`/api/realtime/sync?${params.toString()}`, {
+          credentials: 'same-origin',
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -485,6 +486,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       try {
         res = await fetch('/api/realtime/action', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -508,13 +510,36 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return postRealtimeAction(payload, attempt, true);
       }
 
-      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      const contentType = res.headers.get('content-type') || '';
+      const rawText = await res.text().catch(() => '');
+      let data: Record<string, unknown> | null = null;
+      if (rawText && contentType.includes('application/json')) {
+        try {
+          data = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          data = null;
+        }
+      } else if (rawText) {
+        try {
+          data = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          data = null;
+        }
+      }
+
       if (!res.ok || !data) {
         if (attempt < 2 && (res.status >= 500 || res.status === 404 || !data)) {
           await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
           return postRealtimeAction(payload, attempt + 1, forceRefreshToken);
         }
-        throw new Error((data?.error as string) || 'Unable to reach match server. Please try again.');
+        if (res.redirected || (!data && contentType.includes('text/html'))) {
+          throw new Error(
+            `Match server returned a login/HTML page (HTTP ${res.status}). If using the Shared URL or another browser, open the Development App URL with an active session.`
+          );
+        }
+        throw new Error(
+          (data?.error as string) || `Unable to reach match server (HTTP ${res.status}). Please try again.`
+        );
       }
 
       return data;

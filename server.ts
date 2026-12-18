@@ -1065,7 +1065,17 @@ async function processPlayerRealtimeMessage(
 
   if (msg.type === 'move') {
     const room = await loadOrGetRoom(String(msg.gameId || ''));
-    if (!room || room.status !== 'active') return { events };
+    if (!room || room.status !== 'active') {
+      const errEvt = {
+        type: 'error',
+        error: !room ? 'Match room not found on server.' : `Match is currently ${room.status}.`,
+      };
+      if (senderWs && senderWs.readyState === WebSocket.OPEN) {
+        senderWs.send(JSON.stringify(errEvt));
+      }
+      events.push(errEvt);
+      return { events };
+    }
     if (senderWs) room.sockets.add(senderWs);
     if (uid === room.whiteId || uid === room.blackId) {
       session.activeGameId = room.id;
@@ -1886,6 +1896,18 @@ async function startServer() {
     } catch (err) {
       return sendServerError(res, err, 'Failed to resolve report.');
     }
+  });
+
+  // Ensure unmatched /api/* routes and Express middleware errors always return JSON (never HTML)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api')) {
+      return sendServerError(res, err, 'Match server request failed.');
+    }
+    return next(err);
   });
 
   // --- Mount Vite or Static Frontend ---
