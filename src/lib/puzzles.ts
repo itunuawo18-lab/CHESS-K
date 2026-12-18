@@ -1,0 +1,133 @@
+export interface ChessPuzzle {
+  id: string;
+  title: string;
+  theme: string;
+  rating: number;
+  difficulty: 'Beginner' | 'Intermediate' | 'Advanced';
+  fen: string;
+  solution: string[]; // UCI moves e.g. ['h5f7'] or ['h3h7', 'g8f8', 'h7f7']
+  explanation: string;
+}
+
+export const TACTICAL_PUZZLES: ChessPuzzle[] = [
+  {
+    id: 'pz_scholar_f7',
+    title: 'Precision at f7',
+    theme: 'Mate in 1',
+    rating: 750,
+    difficulty: 'Beginner',
+    fen: 'r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4',
+    solution: ['h5f7'],
+    explanation: 'The Queen captures on f7, supported by the Bishop on c4, delivering checkmate.',
+  },
+  {
+    id: 'pz_back_rank_corridor',
+    title: 'Back-Rank Corridor',
+    theme: 'Back-Rank Mate',
+    rating: 820,
+    difficulty: 'Beginner',
+    fen: '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1',
+    solution: ['d1d8'],
+    explanation: "Black's pawns seal their own king on the eighth rank, allowing an instant Rd8#.",
+  },
+  {
+    id: 'pz_arabian_mate',
+    title: 'Arabian Checkmate',
+    theme: 'Mate in 1',
+    rating: 890,
+    difficulty: 'Beginner',
+    fen: '7k/2R5/5N2/8/8/8/8/6K1 w - - 0 1',
+    solution: ['c7h7'],
+    explanation: 'The Knight on f6 defends h7 and takes away g8 while Rh7# delivers checkmate.',
+  },
+  {
+    id: 'pz_opera_mate',
+    title: 'Opera Mate',
+    theme: 'Mate in 1',
+    rating: 940,
+    difficulty: 'Beginner',
+    fen: '3qk3/5p2/5B2/8/8/8/8/3R2K1 w - - 0 1',
+    solution: ['d1d8'],
+    explanation: 'Rxd8# wins the Queen with checkmate because the f6 Bishop controls e7 and d8.',
+  },
+  {
+    id: 'pz_royal_fork',
+    title: 'Royal Knight Fork',
+    theme: 'Knight Fork',
+    rating: 1050,
+    difficulty: 'Beginner',
+    fen: '4k3/5q2/8/8/4N3/8/8/4K3 w - - 0 1',
+    solution: ['e4d6'],
+    explanation: 'Nd6+ delivers check to the King on e8 while simultaneously winning the Queen on f7.',
+  },
+  {
+    id: 'pz_damiano_wedge',
+    title: "Damiano's Wedge",
+    theme: 'Mate in 2',
+    rating: 1180,
+    difficulty: 'Intermediate',
+    fen: '6k1/5p1p/6P1/8/8/7Q/8/6K1 w - - 0 1',
+    solution: ['h3h7', 'g8f8', 'h7f7'],
+    explanation: 'Qxh7+ forces Kf8, and Qxf7# finishes cleanly thanks to the advanced g6 pawn.',
+  },
+  {
+    id: 'pz_diagonal_skewer',
+    title: 'Royal Diagonal Skewer',
+    theme: 'Skewer',
+    rating: 1210,
+    difficulty: 'Intermediate',
+    fen: '6q1/8/4k3/8/8/1B6/8/4K3 w - - 0 1',
+    solution: ['b3d5'],
+    explanation: 'Bd5+ checks the Black King along the diagonal and wins the unprotected Queen behind it.',
+  },
+  {
+    id: 'pz_back_rank_deflection',
+    title: 'Back-Rank Deflection',
+    theme: 'Deflection',
+    rating: 1280,
+    difficulty: 'Intermediate',
+    fen: '3r2k1/5ppp/8/8/2Q5/8/5PPP/3R2K1 w - - 0 1',
+    solution: ['c4f7', 'g8h8', 'd1d8'],
+    explanation: 'Qxf7+ draws the King away to h8, stripping the d8 Rook of its defender for Rd8#.',
+  },
+  {
+    id: 'pz_smothered_philidor',
+    title: "Philidor's Smothered Mate",
+    theme: 'Smothered Mate',
+    rating: 1380,
+    difficulty: 'Intermediate',
+    fen: '5r1k/6pp/8/6N1/8/1Q6/8/6K1 w - - 0 1',
+    solution: ['b3g8', 'f8g8', 'g5f7'],
+    explanation: 'Sacrificing the Queen with Qg8+ forces Rxg8, trapping the King for Nf7#.',
+  },
+  {
+    id: 'pz_anastasia_corridor',
+    title: "Anastasia's Attack",
+    theme: 'Mate in 2',
+    rating: 1460,
+    difficulty: 'Advanced',
+    fen: '5rk1/6pp/8/3N4/7Q/7R/8/6K1 w - - 0 1',
+    solution: ['d5e7', 'g8h8', 'h4h7'],
+    explanation: 'Ne7+ closes off g8 and forces Kh8, opening the h7 square for Qxh7#.',
+  },
+  {
+    id: 'pz_promotion_checkmate',
+    title: 'Decisive Promotion',
+    theme: 'Endgame Tactics',
+    rating: 1320,
+    difficulty: 'Intermediate',
+    fen: '3rk3/2P5/4K3/8/8/8/8/3R4 w - - 0 1',
+    solution: ['c7d8q'],
+    explanation: 'Capturing on d8 with pawn promotion to a Queen (cxd8=Q#) delivers an instant checkmate.',
+  },
+  {
+    id: 'pz_double_rook_mate',
+    title: 'Lawnmower Corridor',
+    theme: 'Mate in 2',
+    rating: 1420,
+    difficulty: 'Advanced',
+    fen: '6k1/8/5K2/8/1R6/R7/8/8 w - - 0 1',
+    solution: ['b4b8', 'g8h7', 'a3h3'],
+    explanation: 'Rb8+ drives the King to the edge h7, and Rh3# seals the mating net.',
+  },
+];

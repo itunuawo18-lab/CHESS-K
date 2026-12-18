@@ -161,7 +161,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({ onNavigate }) 
         id: `notif_reg_${tpId}`,
         uid: firebaseUser.uid,
         type: 'tournament',
-        title: `Registered: ${t.title}`,
+        title: `Registered: ${t.title}`.slice(0, 100),
         message: `You are registered for ${t.title} (${t.format.replace('_', ' ')}).`,
         linkTab: 'tournaments',
         referenceId: t.id,

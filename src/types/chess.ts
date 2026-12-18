@@ -40,6 +40,14 @@ export interface UserPrivate {
   updatedAt: string;
 }
 
+export interface GameChatMessage {
+  id: string;
+  uid: string;
+  username: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface ChessGame {
   id: string;
   whiteId: string;
@@ -62,6 +70,7 @@ export interface ChessGame {
   whiteTimeMs: number;
   blackTimeMs: number;
   drawOfferBy?: string;
+  chatMessages?: GameChatMessage[];
   rewardsProcessed: boolean;
   tournamentId?: string;
   clubId?: string;
@@ -291,6 +300,7 @@ export interface ModerationReport {
 export type AppView =
   | 'home'
   | 'play'
+  | 'puzzles'
   | 'dashboard'
   | 'clubs'
   | 'tournaments'

@@ -12,7 +12,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { Chess } from 'chess.js';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { Club, ClubAnnouncement, ClubMember, ClubMessage, AppView } from '../types/chess';
@@ -54,7 +54,7 @@ export const ClubsView: React.FC<ClubsViewProps> = ({ onNavigate }) => {
         .slice(0, 40);
       setClubs(list);
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'clubs');
+      setError(err instanceof Error ? err.message : 'Unable to load clubs.');
     } finally {
       setLoading(false);
     }
@@ -233,7 +233,7 @@ export const ClubsView: React.FC<ClubsViewProps> = ({ onNavigate }) => {
             id: notifId,
             uid: mem.uid,
             type: 'club_announcement',
-            title: `${selectedClub.name}: ${annTitle.trim().slice(0, 60)}`,
+            title: `${selectedClub.name}: ${annTitle.trim()}`.slice(0, 100),
             message: annBody.trim().slice(0, 200),
             linkTab: 'clubs',
             referenceId: selectedClub.id,
@@ -292,9 +292,13 @@ export const ClubsView: React.FC<ClubsViewProps> = ({ onNavigate }) => {
       createdAt: now,
       updatedAt: now,
     };
-    await setDoc(doc(db, 'games', gameId), gameObj);
-    joinGameRoom(gameId, gameObj);
-    onNavigate('play');
+    try {
+      await setDoc(doc(db, 'games', gameId), gameObj);
+      joinGameRoom(gameId, gameObj);
+      onNavigate('play');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start club match.');
+    }
   };
 
   return (

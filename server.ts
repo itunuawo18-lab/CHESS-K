@@ -195,6 +195,8 @@ interface LiveGameRoom {
   rewardsProcessed: boolean;
   tournamentId?: string;
   clubId?: string;
+  persistenceError?: { iamError: boolean; error: string };
+  chatMessages?: Array<{ id: string; uid: string; username: string; text: string; createdAt: string }>;
   createdAt: string;
   updatedAt: string;
   sockets: Set<WebSocket>;
@@ -207,6 +209,7 @@ interface OnlinePlayerSession {
   status: 'idle' | 'searching' | 'in_game';
   activeGameId?: string;
   sockets: Set<WebSocket>;
+  httpLastSeen?: number;
   connectedAt: string;
 }
 
@@ -226,6 +229,16 @@ const socketToUid = new Map<WebSocket, string>();
 const matchmakingQueue: QueueEntry[] = [];
 
 function serializeLiveGame(room: LiveGameRoom) {
+  let whiteTimeMs = room.whiteTimeMs;
+  let blackTimeMs = room.blackTimeMs;
+  if (room.status === 'active' && room.moves.length > 0 && room.lastTickAt > 0) {
+    const elapsed = Math.max(0, Date.now() - room.lastTickAt);
+    if (room.chess.turn() === 'w') {
+      whiteTimeMs -= elapsed;
+    } else {
+      blackTimeMs -= elapsed;
+    }
+  }
   return {
     id: room.id,
     whiteId: room.whiteId,
@@ -245,15 +258,21 @@ function serializeLiveGame(room: LiveGameRoom) {
     result: room.result,
     winnerId: room.winnerId,
     termination: room.termination,
-    whiteTimeMs: Math.max(0, Math.round(room.whiteTimeMs)),
-    blackTimeMs: Math.max(0, Math.round(room.blackTimeMs)),
+    whiteTimeMs: Math.max(0, Math.round(whiteTimeMs)),
+    blackTimeMs: Math.max(0, Math.round(blackTimeMs)),
     drawOfferBy: room.drawOfferBy,
+    chatMessages: room.chatMessages || [],
     rewardsProcessed: room.rewardsProcessed,
     tournamentId: room.tournamentId || '',
     clubId: room.clubId || '',
     createdAt: room.createdAt,
     updatedAt: room.updatedAt,
   };
+}
+
+function toFirestoreGameRecord(serialized: ReturnType<typeof serializeLiveGame>) {
+  const { chatMessages: _chat, ...firestoreDoc } = serialized;
+  return firestoreDoc;
 }
 
 function broadcastToRoom(room: LiveGameRoom, payload: unknown) {
@@ -265,8 +284,8 @@ function broadcastToRoom(room: LiveGameRoom, payload: unknown) {
   }
 }
 
-function broadcastOnlinePlayers() {
-  const list = Array.from(onlinePlayers.values()).map((p) => ({
+function getOnlinePlayersSnapshot() {
+  return Array.from(onlinePlayers.values()).map((p) => ({
     uid: p.uid,
     username: p.username,
     rating: p.rating,
@@ -274,6 +293,10 @@ function broadcastOnlinePlayers() {
     activeGameId: p.activeGameId || null,
     connectedAt: p.connectedAt,
   }));
+}
+
+function broadcastOnlinePlayers() {
+  const list = getOnlinePlayersSnapshot();
   const raw = JSON.stringify({ type: 'online_players', players: list });
   for (const session of onlinePlayers.values()) {
     for (const sock of session.sockets) {
@@ -318,7 +341,7 @@ async function persistCompletedGameAndRewards(gameSnapshot: ReturnType<typeof se
       tx.set(
         gameRef,
         {
-          ...gameSnapshot,
+          ...toFirestoreGameRecord(gameSnapshot),
           rewardsProcessed: true,
           updatedAt: now,
         },
@@ -639,6 +662,10 @@ async function finishLiveGame(
     room.rewardsProcessed = true;
     broadcastToRoom(room, { type: 'game_persisted', gameId: room.id, rewardsProcessed: true });
   } else {
+    room.persistenceError = {
+      iamError: Boolean(persistence.iamError),
+      error: persistence.error || 'Failed to persist match results.',
+    };
     broadcastToRoom(room, {
       type: 'game_persistence_error',
       gameId: room.id,
@@ -646,6 +673,660 @@ async function finishLiveGame(
       error: persistence.error,
     });
   }
+}
+
+async function ensureOnlineSession(
+  uid: string,
+  fallbackUsername: string,
+  fallbackRating: number,
+  options: { ws?: WebSocket; viaHttp?: boolean } = {}
+): Promise<OnlinePlayerSession> {
+  let session = onlinePlayers.get(uid);
+  const sanitizedName = String(fallbackUsername || 'Player').trim().slice(0, 32) || 'Player';
+  const safeRating = Number.isFinite(fallbackRating) && fallbackRating > 0 ? fallbackRating : 1200;
+
+  if (!session) {
+    let username = sanitizedName;
+    let rating = safeRating;
+    try {
+      const pSnap = await adminDb.collection('players').doc(uid).get();
+      if (pSnap.exists) {
+        username = pSnap.data()?.username || username;
+        rating = pSnap.data()?.rating || rating;
+        await pSnap.ref.update({ isOnline: true, lastActiveAt: new Date().toISOString() });
+      }
+    } catch {
+      // Non-blocking if Firestore IAM isn't configured yet
+    }
+
+    session = {
+      uid,
+      username,
+      rating,
+      status: 'idle',
+      sockets: new Set(),
+      connectedAt: new Date().toISOString(),
+    };
+    onlinePlayers.set(uid, session);
+  }
+
+  if (options.ws) {
+    session.sockets.add(options.ws);
+  }
+  if (options.viaHttp) {
+    session.httpLastSeen = Date.now();
+  }
+  return session;
+}
+
+async function loadOrGetRoom(
+  gameId: string,
+  gameInit?: Record<string, unknown>
+): Promise<LiveGameRoom | null> {
+  let room = liveGames.get(gameId) || null;
+  if (!room) {
+    try {
+      const gSnap = await adminDb.collection('games').doc(gameId).get();
+      if (gSnap.exists) {
+        const d = gSnap.data()!;
+        const chess = new Chess();
+        if (Array.isArray(d.moves)) {
+          for (const m of d.moves) {
+            chess.move(m);
+          }
+        } else if (d.fen) {
+          chess.load(d.fen);
+        }
+        room = {
+          id: gameId,
+          chess,
+          whiteId: d.whiteId,
+          whiteUsername: d.whiteUsername,
+          whiteRating: d.whiteRating || 1200,
+          blackId: d.blackId || '',
+          blackUsername: d.blackUsername || '',
+          blackRating: d.blackRating || 1200,
+          timeControl: d.timeControl || 'blitz',
+          initialSeconds: d.initialSeconds || 300,
+          incrementSeconds: d.incrementSeconds || 0,
+          whiteTimeMs: d.whiteTimeMs ?? (d.initialSeconds || 300) * 1000,
+          blackTimeMs: d.blackTimeMs ?? (d.initialSeconds || 300) * 1000,
+          lastTickAt: Date.now(),
+          moves: d.moves || [],
+          status: d.status || 'waiting',
+          result: d.result || '*',
+          winnerId: d.winnerId || '',
+          termination: d.termination || '',
+          drawOfferBy: d.drawOfferBy || '',
+          rewardsProcessed: Boolean(d.rewardsProcessed),
+          tournamentId: d.tournamentId || '',
+          clubId: d.clubId || '',
+          createdAt: d.createdAt || new Date().toISOString(),
+          updatedAt: d.updatedAt || new Date().toISOString(),
+          sockets: new Set(),
+        };
+        liveGames.set(gameId, room);
+      }
+    } catch {
+      // Ignore if Firestore IAM pending
+    }
+  }
+
+  if (!room && gameInit && gameInit.id === gameId) {
+    const d = gameInit as Record<string, unknown>;
+    const chess = new Chess();
+    if (Array.isArray(d.moves)) {
+      for (const m of d.moves) {
+        try {
+          chess.move(String(m));
+        } catch {
+          break;
+        }
+      }
+    }
+    const initSeconds = Number(d.initialSeconds || 300);
+    room = {
+      id: gameId,
+      chess,
+      whiteId: String(d.whiteId || ''),
+      whiteUsername: String(d.whiteUsername || 'Player'),
+      whiteRating: Number(d.whiteRating || 1200),
+      blackId: String(d.blackId || ''),
+      blackUsername: String(d.blackUsername || ''),
+      blackRating: Number(d.blackRating || 1200),
+      timeControl: (['blitz', 'rapid', 'classical'].includes(String(d.timeControl))
+        ? String(d.timeControl)
+        : 'blitz') as 'blitz' | 'rapid' | 'classical',
+      initialSeconds: initSeconds,
+      incrementSeconds: Number(d.incrementSeconds || 0),
+      whiteTimeMs: Number(d.whiteTimeMs ?? initSeconds * 1000),
+      blackTimeMs: Number(d.blackTimeMs ?? initSeconds * 1000),
+      lastTickAt: Date.now(),
+      moves: Array.isArray(d.moves) ? d.moves.map(String) : [],
+      status: (['waiting', 'active', 'completed', 'aborted'].includes(String(d.status))
+        ? String(d.status)
+        : 'waiting') as LiveGameRoom['status'],
+      result: (['1-0', '0-1', '1/2-1/2', '*'].includes(String(d.result))
+        ? String(d.result)
+        : '*') as LiveGameRoom['result'],
+      winnerId: String(d.winnerId || ''),
+      termination: String(d.termination || ''),
+      drawOfferBy: String(d.drawOfferBy || ''),
+      rewardsProcessed: Boolean(d.rewardsProcessed),
+      tournamentId: String(d.tournamentId || ''),
+      clubId: String(d.clubId || ''),
+      createdAt: String(d.createdAt || new Date().toISOString()),
+      updatedAt: String(d.updatedAt || new Date().toISOString()),
+      sockets: new Set(),
+    };
+    liveGames.set(gameId, room);
+  }
+
+  return room;
+}
+
+async function processPlayerRealtimeMessage(
+  uid: string,
+  msg: Record<string, unknown>,
+  senderWs?: WebSocket
+): Promise<{ events: Array<Record<string, unknown>>; game?: ReturnType<typeof serializeLiveGame> | null }> {
+  const session = onlinePlayers.get(uid);
+  if (!session) {
+    return { events: [{ type: 'error', error: 'Player session not initialized.' }] };
+  }
+
+  const events: Array<Record<string, unknown>> = [];
+
+  if (msg.type === 'update_presence') {
+    const nextUsername = String(msg.username || '').trim().slice(0, 32);
+    const nextRating = Number(msg.rating);
+    let changed = false;
+    if (nextUsername && nextUsername !== session.username) {
+      session.username = nextUsername;
+      changed = true;
+    }
+    if (Number.isFinite(nextRating) && nextRating > 0 && nextRating !== session.rating) {
+      session.rating = nextRating;
+      changed = true;
+    }
+    if (changed) broadcastOnlinePlayers();
+    return { events };
+  }
+
+  if (msg.type === 'join_queue') {
+    const timeControl = (['blitz', 'rapid', 'classical'].includes(String(msg.timeControl))
+      ? String(msg.timeControl)
+      : 'blitz') as 'blitz' | 'rapid' | 'classical';
+    const initialSeconds = Number(msg.initialSeconds || 300);
+    const incrementSeconds = Number(msg.incrementSeconds || 0);
+
+    const existingIdx = matchmakingQueue.findIndex((q) => q.uid === uid);
+    if (existingIdx !== -1) matchmakingQueue.splice(existingIdx, 1);
+
+    const matchIdx = matchmakingQueue.findIndex(
+      (q) =>
+        q.uid !== uid &&
+        q.timeControl === timeControl &&
+        q.initialSeconds === initialSeconds &&
+        q.incrementSeconds === incrementSeconds
+    );
+
+    if (matchIdx !== -1) {
+      const opponent = matchmakingQueue.splice(matchIdx, 1)[0];
+      const whiteFirst = Math.random() >= 0.5;
+      const white = whiteFirst
+        ? { uid: session.uid, username: session.username, rating: session.rating }
+        : { uid: opponent.uid, username: opponent.username, rating: opponent.rating };
+      const black = whiteFirst
+        ? { uid: opponent.uid, username: opponent.username, rating: opponent.rating }
+        : { uid: session.uid, username: session.username, rating: session.rating };
+
+      const gameId = `g_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const now = new Date().toISOString();
+      const chess = new Chess();
+
+      const room: LiveGameRoom = {
+        id: gameId,
+        chess,
+        whiteId: white.uid,
+        whiteUsername: white.username,
+        whiteRating: white.rating,
+        blackId: black.uid,
+        blackUsername: black.username,
+        blackRating: black.rating,
+        timeControl,
+        initialSeconds,
+        incrementSeconds,
+        whiteTimeMs: initialSeconds * 1000,
+        blackTimeMs: initialSeconds * 1000,
+        lastTickAt: Date.now(),
+        moves: [],
+        status: 'active',
+        result: '*',
+        winnerId: '',
+        termination: '',
+        drawOfferBy: '',
+        rewardsProcessed: false,
+        createdAt: now,
+        updatedAt: now,
+        sockets: new Set(),
+      };
+
+      liveGames.set(gameId, room);
+
+      const whiteSess = onlinePlayers.get(white.uid);
+      const blackSess = onlinePlayers.get(black.uid);
+      if (whiteSess) {
+        whiteSess.status = 'in_game';
+        whiteSess.activeGameId = gameId;
+        whiteSess.sockets.forEach((s) => room.sockets.add(s));
+      }
+      if (blackSess) {
+        blackSess.status = 'in_game';
+        blackSess.activeGameId = gameId;
+        blackSess.sockets.forEach((s) => room.sockets.add(s));
+      }
+
+      const serialized = serializeLiveGame(room);
+      try {
+        await adminDb.collection('games').doc(gameId).set(toFirestoreGameRecord(serialized));
+      } catch {
+        // Live game proceeds even if Firestore IAM is pending
+      }
+
+      const matchPayload = { type: 'match_found', game: serialized };
+      sendToUser(white.uid, matchPayload);
+      sendToUser(black.uid, matchPayload);
+      broadcastOnlinePlayers();
+      events.push(matchPayload);
+      return { events, game: serialized };
+    }
+
+    matchmakingQueue.push({
+      uid,
+      username: session.username,
+      rating: session.rating,
+      timeControl,
+      initialSeconds,
+      incrementSeconds,
+      joinedAt: Date.now(),
+    });
+    session.status = 'searching';
+    const queueEvt = { type: 'queue_joined', timeControl, initialSeconds, incrementSeconds };
+    if (senderWs && senderWs.readyState === WebSocket.OPEN) {
+      senderWs.send(JSON.stringify(queueEvt));
+    }
+    broadcastOnlinePlayers();
+    events.push(queueEvt);
+    return { events };
+  }
+
+  if (msg.type === 'leave_queue') {
+    const idx = matchmakingQueue.findIndex((q) => q.uid === uid);
+    if (idx !== -1) matchmakingQueue.splice(idx, 1);
+    if (session.status === 'searching') session.status = 'idle';
+    const leftEvt = { type: 'queue_left' };
+    if (senderWs && senderWs.readyState === WebSocket.OPEN) {
+      senderWs.send(JSON.stringify(leftEvt));
+    }
+    broadcastOnlinePlayers();
+    events.push(leftEvt);
+    return { events };
+  }
+
+  if (msg.type === 'join_game') {
+    const gameId = String(msg.gameId || '');
+    if (!gameId) return { events };
+
+    const room = await loadOrGetRoom(
+      gameId,
+      msg.gameInit && typeof msg.gameInit === 'object' ? (msg.gameInit as Record<string, unknown>) : undefined
+    );
+    if (!room) {
+      const errEvt = { type: 'error', error: 'Game room not found.' };
+      if (senderWs && senderWs.readyState === WebSocket.OPEN) {
+        senderWs.send(JSON.stringify(errEvt));
+      }
+      events.push(errEvt);
+      return { events };
+    }
+
+    let becameActive = false;
+    if (room.status === 'waiting' && !room.blackId && uid !== room.whiteId) {
+      room.blackId = uid;
+      room.blackUsername = session.username;
+      room.blackRating = session.rating;
+      room.status = 'active';
+      room.lastTickAt = Date.now();
+      room.updatedAt = new Date().toISOString();
+      becameActive = true;
+
+      adminDb
+        .collection('games')
+        .doc(gameId)
+        .update({
+          blackId: room.blackId,
+          blackUsername: room.blackUsername,
+          blackRating: room.blackRating,
+          status: 'active',
+          updatedAt: room.updatedAt,
+        })
+        .catch(() => {});
+    } else if (
+      room.status === 'waiting' &&
+      msg.gameInit &&
+      typeof msg.gameInit === 'object' &&
+      (msg.gameInit as Record<string, unknown>).status === 'active' &&
+      (msg.gameInit as Record<string, unknown>).blackId
+    ) {
+      const initObj = msg.gameInit as Record<string, unknown>;
+      room.blackId = String(initObj.blackId || '');
+      room.blackUsername = String(initObj.blackUsername || session.username);
+      room.blackRating = Number(initObj.blackRating || session.rating);
+      room.status = 'active';
+      room.lastTickAt = Date.now();
+      room.updatedAt = new Date().toISOString();
+      becameActive = true;
+    }
+
+    if (senderWs) {
+      room.sockets.add(senderWs);
+    }
+
+    if (uid === room.whiteId || uid === room.blackId) {
+      session.activeGameId = gameId;
+      if (room.status === 'active') {
+        session.status = 'in_game';
+      }
+    }
+
+    if (room.status === 'active') {
+      const whiteSess = onlinePlayers.get(room.whiteId);
+      if (whiteSess) {
+        whiteSess.status = 'in_game';
+        whiteSess.activeGameId = gameId;
+        for (const ws of whiteSess.sockets) room.sockets.add(ws);
+      }
+      const blackSess = room.blackId ? onlinePlayers.get(room.blackId) : undefined;
+      if (blackSess) {
+        blackSess.status = 'in_game';
+        blackSess.activeGameId = gameId;
+        for (const ws of blackSess.sockets) room.sockets.add(ws);
+      }
+      broadcastOnlinePlayers();
+    }
+
+    const serialized = serializeLiveGame(room);
+    const stateEvt = { type: becameActive ? 'match_found' : 'game_state', game: serialized };
+    broadcastToRoom(room, stateEvt);
+    events.push(stateEvt);
+    return { events, game: serialized };
+  }
+
+  if (msg.type === 'move') {
+    const room = liveGames.get(String(msg.gameId || ''));
+    if (!room || room.status !== 'active') return { events };
+
+    const turn = room.chess.turn();
+    if ((turn === 'w' && uid !== room.whiteId) || (turn === 'b' && uid !== room.blackId)) {
+      const errEvt = { type: 'error', error: 'Not your turn.' };
+      if (senderWs && senderWs.readyState === WebSocket.OPEN) {
+        senderWs.send(JSON.stringify(errEvt));
+      }
+      events.push(errEvt);
+      return { events };
+    }
+
+    const nowMs = Date.now();
+    const elapsed = room.moves.length > 0 ? Math.max(0, nowMs - room.lastTickAt) : 0;
+    if (turn === 'w') {
+      room.whiteTimeMs -= elapsed;
+      if (room.whiteTimeMs <= 0) {
+        room.whiteTimeMs = 0;
+        await finishLiveGame(room, '0-1', room.blackId, 'timeout');
+        const snap = serializeLiveGame(room);
+        events.push({ type: 'game_state', game: snap });
+        return { events, game: snap };
+      }
+    } else {
+      room.blackTimeMs -= elapsed;
+      if (room.blackTimeMs <= 0) {
+        room.blackTimeMs = 0;
+        await finishLiveGame(room, '1-0', room.whiteId, 'timeout');
+        const snap = serializeLiveGame(room);
+        events.push({ type: 'game_state', game: snap });
+        return { events, game: snap };
+      }
+    }
+
+    const moveObj = room.chess.move({
+      from: String(msg.from || ''),
+      to: String(msg.to || ''),
+      promotion: msg.promotion ? String(msg.promotion) : undefined,
+    });
+    if (!moveObj) {
+      const errEvt = { type: 'error', error: 'Illegal chess move.' };
+      if (senderWs && senderWs.readyState === WebSocket.OPEN) {
+        senderWs.send(JSON.stringify(errEvt));
+      }
+      events.push(errEvt);
+      return { events };
+    }
+
+    if (turn === 'w') {
+      room.whiteTimeMs += room.incrementSeconds * 1000;
+    } else {
+      room.blackTimeMs += room.incrementSeconds * 1000;
+    }
+
+    room.moves.push(moveObj.san);
+    room.lastTickAt = nowMs;
+    room.drawOfferBy = '';
+    room.updatedAt = new Date().toISOString();
+
+    if (room.chess.isCheckmate()) {
+      const winResult = turn === 'w' ? '1-0' : '0-1';
+      const winId = turn === 'w' ? room.whiteId : room.blackId;
+      await finishLiveGame(room, winResult, winId, 'checkmate');
+      const snap = serializeLiveGame(room);
+      events.push({ type: 'game_state', game: snap });
+      return { events, game: snap };
+    }
+    if (room.chess.isStalemate()) {
+      await finishLiveGame(room, '1/2-1/2', '', 'stalemate');
+      const snap = serializeLiveGame(room);
+      events.push({ type: 'game_state', game: snap });
+      return { events, game: snap };
+    }
+    if (room.chess.isThreefoldRepetition()) {
+      await finishLiveGame(room, '1/2-1/2', '', 'threefold_repetition');
+      const snap = serializeLiveGame(room);
+      events.push({ type: 'game_state', game: snap });
+      return { events, game: snap };
+    }
+    if (room.chess.isInsufficientMaterial()) {
+      await finishLiveGame(room, '1/2-1/2', '', 'insufficient_material');
+      const snap = serializeLiveGame(room);
+      events.push({ type: 'game_state', game: snap });
+      return { events, game: snap };
+    }
+    if (room.chess.isDraw()) {
+      await finishLiveGame(room, '1/2-1/2', '', 'fifty_move');
+      const snap = serializeLiveGame(room);
+      events.push({ type: 'game_state', game: snap });
+      return { events, game: snap };
+    }
+
+    const serialized = serializeLiveGame(room);
+    broadcastToRoom(room, { type: 'game_state', game: serialized });
+
+    try {
+      await adminDb.collection('games').doc(room.id).set(toFirestoreGameRecord(serialized), { merge: true });
+    } catch {
+      // Live server remains authoritative even before IAM is added
+    }
+
+    events.push({ type: 'game_state', game: serialized });
+    return { events, game: serialized };
+  }
+
+  if (msg.type === 'resign') {
+    const room = liveGames.get(String(msg.gameId || ''));
+    if (!room || room.status !== 'active') return { events };
+    if (uid !== room.whiteId && uid !== room.blackId) return { events };
+    const result = uid === room.whiteId ? '0-1' : '1-0';
+    const winnerId = uid === room.whiteId ? room.blackId : room.whiteId;
+    await finishLiveGame(room, result, winnerId, 'resignation');
+    const snap = serializeLiveGame(room);
+    events.push({ type: 'game_state', game: snap });
+    return { events, game: snap };
+  }
+
+  if (msg.type === 'offer_draw') {
+    const room = liveGames.get(String(msg.gameId || ''));
+    if (!room || room.status !== 'active') return { events };
+    if (uid !== room.whiteId && uid !== room.blackId) return { events };
+    room.drawOfferBy = uid;
+    room.updatedAt = new Date().toISOString();
+    const snap = serializeLiveGame(room);
+    broadcastToRoom(room, { type: 'game_state', game: snap });
+    events.push({ type: 'game_state', game: snap });
+    return { events, game: snap };
+  }
+
+  if (msg.type === 'accept_draw') {
+    const room = liveGames.get(String(msg.gameId || ''));
+    if (!room || room.status !== 'active') return { events };
+    if ((uid !== room.whiteId && uid !== room.blackId) || !room.drawOfferBy || room.drawOfferBy === uid) {
+      return { events };
+    }
+    await finishLiveGame(room, '1/2-1/2', '', 'draw_agreement');
+    const snap = serializeLiveGame(room);
+    events.push({ type: 'game_state', game: snap });
+    return { events, game: snap };
+  }
+
+  if (msg.type === 'decline_draw') {
+    const room = liveGames.get(String(msg.gameId || ''));
+    if (!room || room.status !== 'active') return { events };
+    if (uid !== room.whiteId && uid !== room.blackId) return { events };
+    room.drawOfferBy = '';
+    const snap = serializeLiveGame(room);
+    broadcastToRoom(room, { type: 'game_state', game: snap });
+    events.push({ type: 'game_state', game: snap });
+    return { events, game: snap };
+  }
+
+  if (msg.type === 'chat_message') {
+    const room = liveGames.get(String(msg.gameId || ''));
+    if (!room) return { events };
+    if (uid !== room.whiteId && uid !== room.blackId) return { events };
+    const cleanText = String(msg.text || '').trim().slice(0, 220);
+    if (!cleanText) return { events };
+    if (!room.chatMessages) room.chatMessages = [];
+    room.chatMessages.push({
+      id: `cm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      uid,
+      username: session.username,
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+    });
+    if (room.chatMessages.length > 50) {
+      room.chatMessages = room.chatMessages.slice(-50);
+    }
+    const snap = serializeLiveGame(room);
+    broadcastToRoom(room, { type: 'game_state', game: snap });
+    events.push({ type: 'game_state', game: snap });
+    return { events, game: snap };
+  }
+
+  if (msg.type === 'accept_match_invite') {
+    const inviteId = String(msg.inviteId || '').trim();
+    const fromUid = String(msg.fromUid || '').trim();
+    const fromUsername = String(msg.fromUsername || 'Player').slice(0, 32);
+    const timeControl = (['blitz', 'rapid', 'classical'].includes(String(msg.timeControl))
+      ? String(msg.timeControl)
+      : 'blitz') as 'blitz' | 'rapid' | 'classical';
+    const initialSeconds = Math.max(60, Math.min(7200, Number(msg.initialSeconds || 300)));
+    const incrementSeconds = Math.max(0, Math.min(60, Number(msg.incrementSeconds || 2)));
+
+    if (!inviteId || !fromUid || fromUid === uid) {
+      const errEvt = { type: 'error', error: 'Invalid match invitation.' };
+      events.push(errEvt);
+      return { events };
+    }
+
+    let whiteRating = 1200;
+    try {
+      const wSnap = await adminDb.collection('players').doc(fromUid).get();
+      if (wSnap.exists) whiteRating = Number(wSnap.data()?.rating || 1200);
+    } catch {
+      // Non-blocking fallback
+    }
+
+    const gameId = `g_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const room: LiveGameRoom = {
+      id: gameId,
+      chess: new Chess(),
+      whiteId: fromUid,
+      whiteUsername: fromUsername,
+      whiteRating,
+      blackId: uid,
+      blackUsername: session.username,
+      blackRating: session.rating || 1200,
+      timeControl,
+      initialSeconds,
+      incrementSeconds,
+      whiteTimeMs: initialSeconds * 1000,
+      blackTimeMs: initialSeconds * 1000,
+      lastTickAt: Date.now(),
+      moves: [],
+      status: 'active',
+      result: '*',
+      winnerId: '',
+      termination: '',
+      drawOfferBy: '',
+      chatMessages: [],
+      rewardsProcessed: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      sockets: new Set(),
+    };
+
+    const whiteSess = onlinePlayers.get(fromUid);
+    if (whiteSess) {
+      whiteSess.status = 'in_game';
+      whiteSess.activeGameId = gameId;
+      for (const ws of whiteSess.sockets) room.sockets.add(ws);
+    }
+    session.status = 'in_game';
+    session.activeGameId = gameId;
+    if (senderWs) room.sockets.add(senderWs);
+    for (const ws of session.sockets) room.sockets.add(ws);
+
+    liveGames.set(gameId, room);
+    const serialized = serializeLiveGame(room);
+
+    try {
+      await adminDb.collection('games').doc(gameId).set(toFirestoreGameRecord(serialized));
+      await adminDb.collection('match_invitations').doc(inviteId).update({
+        status: 'accepted',
+        gameId,
+        updatedAt: nowIso,
+      });
+    } catch {
+      // Non-blocking if Admin SDK IAM is pending
+    }
+
+    const evt = { type: 'match_found', game: serialized };
+    broadcastToRoom(room, evt);
+    broadcastOnlinePlayers();
+    events.push(evt);
+    return { events, game: serialized };
+  }
+
+  return { events };
 }
 
 // --- Express App & HTTP/WebSocket Server ---
@@ -663,17 +1344,77 @@ async function startServer() {
     });
   });
 
-  // Real online players currently connected via WebSocket
+  // Real online players currently connected (WebSocket or active HTTP sync)
   app.get('/api/online-players', (_req, res) => {
-    const players = Array.from(onlinePlayers.values()).map((p) => ({
-      uid: p.uid,
-      username: p.username,
-      rating: p.rating,
-      status: p.status,
-      activeGameId: p.activeGameId || null,
-      connectedAt: p.connectedAt,
-    }));
-    res.json({ players });
+    res.json({ players: getOnlinePlayersSnapshot() });
+  });
+
+  // HTTP Realtime Sync fallback (works reliably even when WebSockets are blocked by proxies/iframes)
+  app.get('/api/realtime/sync', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const fallbackName = String(req.query.username || req.user!.name || req.user!.email?.split('@')[0] || 'Player');
+      const fallbackRating = Number(req.query.rating || 1200);
+      const session = await ensureOnlineSession(uid, fallbackName, fallbackRating, { viaHttp: true });
+
+      const requestedGameId = typeof req.query.gameId === 'string' ? req.query.gameId.trim() : '';
+      const targetGameId = requestedGameId || session.activeGameId || '';
+      const room = targetGameId ? await loadOrGetRoom(targetGameId) : null;
+
+      let gameSnapshot = room ? serializeLiveGame(room) : null;
+      if (room && room.status === 'active' && room.moves.length > 0 && gameSnapshot) {
+        const elapsed = Math.max(0, Date.now() - room.lastTickAt);
+        if (room.chess.turn() === 'w') {
+          gameSnapshot = { ...gameSnapshot, whiteTimeMs: Math.max(0, Math.round(room.whiteTimeMs - elapsed)) };
+        } else {
+          gameSnapshot = { ...gameSnapshot, blackTimeMs: Math.max(0, Math.round(room.blackTimeMs - elapsed)) };
+        }
+      }
+
+      const queueEntry = matchmakingQueue.find((q) => q.uid === uid);
+      const queueLabel = queueEntry
+        ? `${queueEntry.timeControl.toUpperCase()} ${Math.floor(queueEntry.initialSeconds / 60)}+${queueEntry.incrementSeconds}`
+        : null;
+
+      return res.json({
+        ok: true,
+        players: getOnlinePlayersSnapshot(),
+        inQueue: Boolean(queueEntry),
+        queueLabel,
+        game: gameSnapshot,
+        persistenceError: room?.persistenceError || null,
+      });
+    } catch (err) {
+      return sendServerError(res, err, 'Failed to synchronize real-time state.');
+    }
+  });
+
+  // HTTP Realtime Action fallback (same server-authoritative handler as WebSocket)
+  app.post('/api/realtime/action', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const fallbackName = String(body.username || req.user!.name || req.user!.email?.split('@')[0] || 'Player');
+      const fallbackRating = Number(body.rating || 1200);
+      await ensureOnlineSession(uid, fallbackName, fallbackRating, { viaHttp: true });
+
+      const result = await processPlayerRealtimeMessage(uid, body);
+      const queueEntry = matchmakingQueue.find((q) => q.uid === uid);
+      const queueLabel = queueEntry
+        ? `${queueEntry.timeControl.toUpperCase()} ${Math.floor(queueEntry.initialSeconds / 60)}+${queueEntry.incrementSeconds}`
+        : null;
+
+      return res.json({
+        ok: true,
+        events: result.events,
+        game: result.game || null,
+        players: getOnlinePlayersSnapshot(),
+        inQueue: Boolean(queueEntry),
+        queueLabel,
+      });
+    } catch (err) {
+      return sendServerError(res, err, 'Failed to process match action.');
+    }
   });
 
   // Server-authoritative game completion fallback (e.g. if completed via REST or re-sync)
@@ -1189,39 +1930,13 @@ async function startServer() {
             return;
           }
           const uid = decoded.uid;
-          let username = String(msg.username || decoded.name || decoded.email?.split('@')[0] || 'Player').slice(0, 32);
-          let rating = Number(msg.rating || 1200);
-
-          try {
-            const pSnap = await adminDb.collection('players').doc(uid).get();
-            if (pSnap.exists) {
-              username = pSnap.data()?.username || username;
-              rating = pSnap.data()?.rating || rating;
-              await pSnap.ref.update({ isOnline: true, lastActiveAt: new Date().toISOString() });
-            }
-          } catch {
-            // Non-blocking if Firestore IAM isn't configured yet
-          }
+          const fallbackName = String(msg.username || decoded.name || decoded.email?.split('@')[0] || 'Player').slice(0, 32);
+          const fallbackRating = Number(msg.rating || 1200);
 
           socketToUid.set(ws, uid);
-          let session = onlinePlayers.get(uid);
-          if (!session) {
-            session = {
-              uid,
-              username,
-              rating,
-              status: 'idle',
-              sockets: new Set([ws]),
-              connectedAt: new Date().toISOString(),
-            };
-            onlinePlayers.set(uid, session);
-          } else {
-            session.username = username;
-            session.rating = rating;
-            session.sockets.add(ws);
-          }
+          const session = await ensureOnlineSession(uid, fallbackName, fallbackRating, { ws });
 
-          ws.send(JSON.stringify({ type: 'authenticated', uid, username, rating }));
+          ws.send(JSON.stringify({ type: 'authenticated', uid, username: session.username, rating: session.rating }));
           broadcastOnlinePlayers();
           return;
         }
@@ -1231,382 +1946,9 @@ async function startServer() {
           ws.send(JSON.stringify({ type: 'error', error: 'Authenticate socket first.' }));
           return;
         }
-        const session = onlinePlayers.get(uid);
-        if (!session) return;
+        if (!onlinePlayers.has(uid)) return;
 
-        if (msg.type === 'update_presence') {
-          const nextUsername = String(msg.username || '').trim().slice(0, 32);
-          const nextRating = Number(msg.rating);
-          let changed = false;
-          if (nextUsername && nextUsername !== session.username) {
-            session.username = nextUsername;
-            changed = true;
-          }
-          if (Number.isFinite(nextRating) && nextRating > 0 && nextRating !== session.rating) {
-            session.rating = nextRating;
-            changed = true;
-          }
-          if (changed) broadcastOnlinePlayers();
-          return;
-        }
-
-        // 2. Matchmaking Queue
-        if (msg.type === 'join_queue') {
-          const timeControl = (['blitz', 'rapid', 'classical'].includes(msg.timeControl)
-            ? msg.timeControl
-            : 'blitz') as 'blitz' | 'rapid' | 'classical';
-          const initialSeconds = Number(msg.initialSeconds || 300);
-          const incrementSeconds = Number(msg.incrementSeconds || 0);
-
-          // Remove any existing queue entry for this user
-          const existingIdx = matchmakingQueue.findIndex((q) => q.uid === uid);
-          if (existingIdx !== -1) matchmakingQueue.splice(existingIdx, 1);
-
-          // Look for a real opponent in the same time control
-          const matchIdx = matchmakingQueue.findIndex(
-            (q) =>
-              q.uid !== uid &&
-              q.timeControl === timeControl &&
-              q.initialSeconds === initialSeconds &&
-              q.incrementSeconds === incrementSeconds
-          );
-
-          if (matchIdx !== -1) {
-            const opponent = matchmakingQueue.splice(matchIdx, 1)[0];
-            const whiteFirst = Math.random() >= 0.5;
-            const white = whiteFirst
-              ? { uid: session.uid, username: session.username, rating: session.rating }
-              : { uid: opponent.uid, username: opponent.username, rating: opponent.rating };
-            const black = whiteFirst
-              ? { uid: opponent.uid, username: opponent.username, rating: opponent.rating }
-              : { uid: session.uid, username: session.username, rating: session.rating };
-
-            const gameId = `g_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-            const now = new Date().toISOString();
-            const chess = new Chess();
-
-            const room: LiveGameRoom = {
-              id: gameId,
-              chess,
-              whiteId: white.uid,
-              whiteUsername: white.username,
-              whiteRating: white.rating,
-              blackId: black.uid,
-              blackUsername: black.username,
-              blackRating: black.rating,
-              timeControl,
-              initialSeconds,
-              incrementSeconds,
-              whiteTimeMs: initialSeconds * 1000,
-              blackTimeMs: initialSeconds * 1000,
-              lastTickAt: Date.now(),
-              moves: [],
-              status: 'active',
-              result: '*',
-              winnerId: '',
-              termination: '',
-              drawOfferBy: '',
-              rewardsProcessed: false,
-              createdAt: now,
-              updatedAt: now,
-              sockets: new Set(),
-            };
-
-            liveGames.set(gameId, room);
-
-            const whiteSess = onlinePlayers.get(white.uid);
-            const blackSess = onlinePlayers.get(black.uid);
-            if (whiteSess) {
-              whiteSess.status = 'in_game';
-              whiteSess.activeGameId = gameId;
-              whiteSess.sockets.forEach((s) => room.sockets.add(s));
-            }
-            if (blackSess) {
-              blackSess.status = 'in_game';
-              blackSess.activeGameId = gameId;
-              blackSess.sockets.forEach((s) => room.sockets.add(s));
-            }
-
-            const serialized = serializeLiveGame(room);
-            try {
-              await adminDb.collection('games').doc(gameId).set(serialized);
-            } catch {
-              // Live game proceeds even if Firestore IAM is pending
-            }
-
-            sendToUser(white.uid, { type: 'match_found', game: serialized });
-            sendToUser(black.uid, { type: 'match_found', game: serialized });
-            broadcastOnlinePlayers();
-          } else {
-            matchmakingQueue.push({
-              uid,
-              username: session.username,
-              rating: session.rating,
-              timeControl,
-              initialSeconds,
-              incrementSeconds,
-              joinedAt: Date.now(),
-            });
-            session.status = 'searching';
-            ws.send(JSON.stringify({ type: 'queue_joined', timeControl, initialSeconds, incrementSeconds }));
-            broadcastOnlinePlayers();
-          }
-          return;
-        }
-
-        if (msg.type === 'leave_queue') {
-          const idx = matchmakingQueue.findIndex((q) => q.uid === uid);
-          if (idx !== -1) matchmakingQueue.splice(idx, 1);
-          if (session.status === 'searching') session.status = 'idle';
-          ws.send(JSON.stringify({ type: 'queue_left' }));
-          broadcastOnlinePlayers();
-          return;
-        }
-
-        // 3. Join or Load Game Room
-        if (msg.type === 'join_game') {
-          const gameId = String(msg.gameId || '');
-          if (!gameId) return;
-
-          let room = liveGames.get(gameId);
-          if (!room) {
-            try {
-              const gSnap = await adminDb.collection('games').doc(gameId).get();
-              if (gSnap.exists) {
-                const d = gSnap.data()!;
-                const chess = new Chess();
-                if (Array.isArray(d.moves)) {
-                  for (const m of d.moves) {
-                    chess.move(m);
-                  }
-                } else if (d.fen) {
-                  chess.load(d.fen);
-                }
-                room = {
-                  id: gameId,
-                  chess,
-                  whiteId: d.whiteId,
-                  whiteUsername: d.whiteUsername,
-                  whiteRating: d.whiteRating || 1200,
-                  blackId: d.blackId || '',
-                  blackUsername: d.blackUsername || '',
-                  blackRating: d.blackRating || 1200,
-                  timeControl: d.timeControl || 'blitz',
-                  initialSeconds: d.initialSeconds || 300,
-                  incrementSeconds: d.incrementSeconds || 0,
-                  whiteTimeMs: d.whiteTimeMs ?? (d.initialSeconds || 300) * 1000,
-                  blackTimeMs: d.blackTimeMs ?? (d.initialSeconds || 300) * 1000,
-                  lastTickAt: Date.now(),
-                  moves: d.moves || [],
-                  status: d.status || 'waiting',
-                  result: d.result || '*',
-                  winnerId: d.winnerId || '',
-                  termination: d.termination || '',
-                  drawOfferBy: d.drawOfferBy || '',
-                  rewardsProcessed: Boolean(d.rewardsProcessed),
-                  tournamentId: d.tournamentId || '',
-                  clubId: d.clubId || '',
-                  createdAt: d.createdAt || new Date().toISOString(),
-                  updatedAt: d.updatedAt || new Date().toISOString(),
-                  sockets: new Set(),
-                };
-                liveGames.set(gameId, room);
-              }
-            } catch {
-              // Ignore if Firestore IAM pending
-            }
-          }
-
-          if (!room) {
-            // If game passed inline from client (when created client-side in Firestore)
-            if (msg.gameInit && msg.gameInit.id === gameId) {
-              const d = msg.gameInit;
-              const chess = new Chess();
-              if (Array.isArray(d.moves)) {
-                for (const m of d.moves) {
-                  try {
-                    chess.move(m);
-                  } catch {
-                    break;
-                  }
-                }
-              }
-              room = {
-                id: gameId,
-                chess,
-                whiteId: d.whiteId,
-                whiteUsername: d.whiteUsername,
-                whiteRating: d.whiteRating || 1200,
-                blackId: d.blackId || '',
-                blackUsername: d.blackUsername || '',
-                blackRating: d.blackRating || 1200,
-                timeControl: d.timeControl || 'blitz',
-                initialSeconds: d.initialSeconds || 300,
-                incrementSeconds: d.incrementSeconds || 0,
-                whiteTimeMs: d.whiteTimeMs ?? (d.initialSeconds || 300) * 1000,
-                blackTimeMs: d.blackTimeMs ?? (d.initialSeconds || 300) * 1000,
-                lastTickAt: Date.now(),
-                moves: d.moves || [],
-                status: d.status || 'waiting',
-                result: d.result || '*',
-                winnerId: d.winnerId || '',
-                termination: d.termination || '',
-                drawOfferBy: d.drawOfferBy || '',
-                rewardsProcessed: Boolean(d.rewardsProcessed),
-                tournamentId: d.tournamentId || '',
-                clubId: d.clubId || '',
-                createdAt: d.createdAt || new Date().toISOString(),
-                updatedAt: d.updatedAt || new Date().toISOString(),
-                sockets: new Set(),
-              };
-              liveGames.set(gameId, room);
-            } else {
-              ws.send(JSON.stringify({ type: 'error', error: 'Game room not found.' }));
-              return;
-            }
-          }
-
-          // If room was waiting and another player joins
-          if (room.status === 'waiting' && !room.blackId && uid !== room.whiteId) {
-            room.blackId = uid;
-            room.blackUsername = session.username;
-            room.blackRating = session.rating;
-            room.status = 'active';
-            room.lastTickAt = Date.now();
-            room.updatedAt = new Date().toISOString();
-          }
-
-          room.sockets.add(ws);
-          if (room.status === 'active' && (uid === room.whiteId || uid === room.blackId)) {
-            session.status = 'in_game';
-            session.activeGameId = gameId;
-            broadcastOnlinePlayers();
-          }
-          broadcastToRoom(room, { type: 'game_state', game: serializeLiveGame(room) });
-          return;
-        }
-
-        // 4. Make Authoritative Move
-        if (msg.type === 'move') {
-          const room = liveGames.get(String(msg.gameId || ''));
-          if (!room || room.status !== 'active') return;
-
-          const turn = room.chess.turn();
-          if ((turn === 'w' && uid !== room.whiteId) || (turn === 'b' && uid !== room.blackId)) {
-            ws.send(JSON.stringify({ type: 'error', error: 'Not your turn.' }));
-            return;
-          }
-
-          const nowMs = Date.now();
-          const elapsed = room.moves.length > 0 ? Math.max(0, nowMs - room.lastTickAt) : 0;
-          if (turn === 'w') {
-            room.whiteTimeMs -= elapsed;
-            if (room.whiteTimeMs <= 0) {
-              room.whiteTimeMs = 0;
-              await finishLiveGame(room, '0-1', room.blackId, 'timeout');
-              return;
-            }
-          } else {
-            room.blackTimeMs -= elapsed;
-            if (room.blackTimeMs <= 0) {
-              room.blackTimeMs = 0;
-              await finishLiveGame(room, '1-0', room.whiteId, 'timeout');
-              return;
-            }
-          }
-
-          const moveObj = room.chess.move({
-            from: String(msg.from || ''),
-            to: String(msg.to || ''),
-            promotion: msg.promotion ? String(msg.promotion) : undefined,
-          });
-          if (!moveObj) {
-            ws.send(JSON.stringify({ type: 'error', error: 'Illegal chess move.' }));
-            return;
-          }
-
-          // Add increment after valid move
-          if (turn === 'w') {
-            room.whiteTimeMs += room.incrementSeconds * 1000;
-          } else {
-            room.blackTimeMs += room.incrementSeconds * 1000;
-          }
-
-          room.moves.push(moveObj.san);
-          room.lastTickAt = nowMs;
-          room.drawOfferBy = '';
-          room.updatedAt = new Date().toISOString();
-
-          if (room.chess.isCheckmate()) {
-            const winResult = turn === 'w' ? '1-0' : '0-1';
-            const winId = turn === 'w' ? room.whiteId : room.blackId;
-            await finishLiveGame(room, winResult, winId, 'checkmate');
-            return;
-          }
-          if (room.chess.isStalemate()) {
-            await finishLiveGame(room, '1/2-1/2', '', 'stalemate');
-            return;
-          }
-          if (room.chess.isThreefoldRepetition()) {
-            await finishLiveGame(room, '1/2-1/2', '', 'threefold_repetition');
-            return;
-          }
-          if (room.chess.isInsufficientMaterial()) {
-            await finishLiveGame(room, '1/2-1/2', '', 'insufficient_material');
-            return;
-          }
-          if (room.chess.isDraw()) {
-            await finishLiveGame(room, '1/2-1/2', '', 'fifty_move');
-            return;
-          }
-
-          const serialized = serializeLiveGame(room);
-          broadcastToRoom(room, { type: 'game_state', game: serialized });
-
-          try {
-            await adminDb.collection('games').doc(room.id).set(serialized, { merge: true });
-          } catch {
-            // Live WebSocket remains authoritative even before IAM is added
-          }
-          return;
-        }
-
-        // 5. Resign / Draw Offer / Accept Draw / Decline Draw
-        if (msg.type === 'resign') {
-          const room = liveGames.get(String(msg.gameId || ''));
-          if (!room || room.status !== 'active') return;
-          if (uid !== room.whiteId && uid !== room.blackId) return;
-          const result = uid === room.whiteId ? '0-1' : '1-0';
-          const winnerId = uid === room.whiteId ? room.blackId : room.whiteId;
-          await finishLiveGame(room, result, winnerId, 'resignation');
-          return;
-        }
-
-        if (msg.type === 'offer_draw') {
-          const room = liveGames.get(String(msg.gameId || ''));
-          if (!room || room.status !== 'active') return;
-          if (uid !== room.whiteId && uid !== room.blackId) return;
-          room.drawOfferBy = uid;
-          room.updatedAt = new Date().toISOString();
-          broadcastToRoom(room, { type: 'game_state', game: serializeLiveGame(room) });
-          return;
-        }
-
-        if (msg.type === 'accept_draw') {
-          const room = liveGames.get(String(msg.gameId || ''));
-          if (!room || room.status !== 'active') return;
-          if ((uid !== room.whiteId && uid !== room.blackId) || !room.drawOfferBy || room.drawOfferBy === uid) return;
-          await finishLiveGame(room, '1/2-1/2', '', 'draw_agreement');
-          return;
-        }
-
-        if (msg.type === 'decline_draw') {
-          const room = liveGames.get(String(msg.gameId || ''));
-          if (!room || room.status !== 'active') return;
-          if (uid !== room.whiteId && uid !== room.blackId) return;
-          room.drawOfferBy = '';
-          broadcastToRoom(room, { type: 'game_state', game: serializeLiveGame(room) });
-        }
+        await processPlayerRealtimeMessage(uid, msg, ws);
       } catch (err) {
         ws.send(JSON.stringify({ type: 'error', error: err instanceof Error ? err.message : 'Invalid socket payload.' }));
       }
@@ -1622,7 +1964,8 @@ async function startServer() {
       const session = onlinePlayers.get(uid);
       if (!session) return;
       session.sockets.delete(ws);
-      if (session.sockets.size === 0) {
+      const hasRecentHttp = Boolean(session.httpLastSeen && Date.now() - session.httpLastSeen < 35000);
+      if (session.sockets.size === 0 && !hasRecentHttp) {
         onlinePlayers.delete(uid);
         const qIdx = matchmakingQueue.findIndex((q) => q.uid === uid);
         if (qIdx !== -1) matchmakingQueue.splice(qIdx, 1);
@@ -1639,7 +1982,7 @@ async function startServer() {
     });
   });
 
-  // 25s WebSocket keepalive heartbeat so proxies do not close idle match connections
+  // 25s WebSocket keepalive + stale HTTP session reaper
   const wsHeartbeat = setInterval(() => {
     for (const client of wss.clients) {
       const tracked = client as WebSocket & { isAlive?: boolean };
@@ -1651,6 +1994,20 @@ async function startServer() {
       if (client.readyState === WebSocket.OPEN) {
         client.ping();
       }
+    }
+
+    const now = Date.now();
+    let pruned = false;
+    for (const [uid, sess] of onlinePlayers.entries()) {
+      if (sess.sockets.size === 0 && (!sess.httpLastSeen || now - sess.httpLastSeen > 35000)) {
+        onlinePlayers.delete(uid);
+        const qIdx = matchmakingQueue.findIndex((q) => q.uid === uid);
+        if (qIdx !== -1) matchmakingQueue.splice(qIdx, 1);
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      broadcastOnlinePlayers();
     }
   }, 25000);
 

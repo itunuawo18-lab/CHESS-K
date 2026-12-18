@@ -11,8 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { Chess } from 'chess.js';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import {
@@ -32,7 +31,7 @@ interface SocialViewProps {
 
 export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
   const { firebaseUser, playerProfile } = useAuth();
-  const { onlinePlayers, joinGameRoom } = useSocket();
+  const { onlinePlayers, acceptMatchInvite } = useSocket();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [searchResults, setSearchResults] = useState<PlayerProfile[]>([]);
@@ -58,13 +57,13 @@ export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
     const unsubFriends = onSnapshot(
       query(collection(db, 'friend_requests'), where('participants', 'array-contains', uid), limit(50)),
       (snap) => setFriendRequests(snap.docs.map((d) => d.data() as FriendRequest)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'friend_requests')
+      (err) => setError(err.message || 'Unable to sync friend requests.')
     );
 
     const unsubInvsTo = onSnapshot(
       query(collection(db, 'match_invitations'), where('toUid', '==', uid), limit(30)),
       (snap) => setInvitations(snap.docs.map((d) => d.data() as MatchInvitation)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'match_invitations')
+      (err) => setError(err.message || 'Unable to sync invitations.')
     );
 
     const unsubNotifs = onSnapshot(
@@ -75,7 +74,7 @@ export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         setNotifications(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+      (err) => setError(err.message || 'Unable to sync notifications.')
     );
 
     getDocs(query(collection(db, 'clubs'), where('ownerId', '==', uid), limit(10)))
@@ -230,7 +229,7 @@ export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
         id: `notif_${invId}`,
         uid: target.uid,
         type: 'club_invite',
-        title: `Club Invitation: ${club.name}`,
+        title: `Club Invitation: ${club.name}`.slice(0, 100),
         message: `${playerProfile.username} invited you to join ${club.name}.`,
         linkTab: 'social',
         referenceId: invId,
@@ -248,53 +247,23 @@ export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
     const now = new Date().toISOString();
     try {
       if (inv.type === 'match') {
-        const gameId = `g_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const chess = new Chess();
-        const gameObj = {
-          id: gameId,
-          whiteId: inv.fromUid,
-          whiteUsername: inv.fromUsername,
-          blackId: firebaseUser.uid,
-          blackUsername: playerProfile.username,
-          blackRating: playerProfile.rating,
-          timeControl: inv.timeControl || ('blitz' as const),
-          initialSeconds: inv.initialSeconds || 300,
-          incrementSeconds: inv.incrementSeconds || 2,
-          fen: chess.fen(),
-          pgn: '',
-          moves: [],
-          turn: 'w' as const,
-          status: 'active' as const,
-          result: '*' as const,
-          winnerId: '',
-          termination: '',
-          whiteTimeMs: (inv.initialSeconds || 300) * 1000,
-          blackTimeMs: (inv.initialSeconds || 300) * 1000,
-          drawOfferBy: '',
-          rewardsProcessed: false,
-          createdAt: now,
-          updatedAt: now,
-        };
-        await setDoc(doc(db, 'games', gameId), {
-          ...gameObj,
-          blackId: '',
-          blackUsername: '',
-          status: 'waiting',
+        const createdGame = await acceptMatchInvite({
+          id: inv.id,
+          fromUid: inv.fromUid,
+          fromUsername: inv.fromUsername,
+          timeControl: inv.timeControl,
+          initialSeconds: inv.initialSeconds,
+          incrementSeconds: inv.incrementSeconds,
         });
-        await updateDoc(doc(db, 'games', gameId), {
-          blackId: firebaseUser.uid,
-          blackUsername: playerProfile.username,
-          blackRating: playerProfile.rating,
-          status: 'active',
-          updatedAt: now,
-        });
+        if (!createdGame) {
+          throw new Error('Could not start match.');
+        }
         await updateDoc(doc(db, 'match_invitations', inv.id), {
           status: 'accepted',
-          gameId,
+          gameId: createdGame.id,
           updatedAt: now,
-        });
-        joinGameRoom(gameId, gameObj);
-        onNavigate('play', gameId);
+        }).catch(() => {});
+        onNavigate('play', createdGame.id);
       } else if (inv.type === 'club' && inv.clubId) {
         const memberId = `${inv.clubId}_${firebaseUser.uid}`;
         await setDoc(doc(db, 'club_members', memberId), {
@@ -567,7 +536,11 @@ export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => updateDoc(doc(db, 'match_invitations', inv.id), { status: 'declined', updatedAt: new Date().toISOString() })}
+                        onClick={() =>
+                          updateDoc(doc(db, 'match_invitations', inv.id), { status: 'declined', updatedAt: new Date().toISOString() }).catch((err) =>
+                            setError(err instanceof Error ? err.message : 'Unable to decline invitation.')
+                          )
+                        }
                         className="px-2.5 py-1 rounded border border-slate-300 dark:border-zinc-700"
                       >
                         Decline
@@ -604,7 +577,11 @@ export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
                         {!n.read && (
                           <button
                             type="button"
-                            onClick={() => updateDoc(doc(db, 'notifications', n.id), { read: true })}
+                            onClick={() =>
+                              updateDoc(doc(db, 'notifications', n.id), { read: true }).catch((err) =>
+                                setError(err instanceof Error ? err.message : 'Unable to update notification.')
+                              )
+                            }
                             className="text-amber-600 hover:underline"
                           >
                             Mark read
@@ -612,7 +589,11 @@ export const SocialView: React.FC<SocialViewProps> = ({ onNavigate }) => {
                         )}
                         <button
                           type="button"
-                          onClick={() => deleteDoc(doc(db, 'notifications', n.id))}
+                          onClick={() =>
+                            deleteDoc(doc(db, 'notifications', n.id)).catch((err) =>
+                              setError(err instanceof Error ? err.message : 'Unable to delete notification.')
+                            )
+                          }
                           className="text-slate-400 hover:text-rose-500"
                         >
                           Clear

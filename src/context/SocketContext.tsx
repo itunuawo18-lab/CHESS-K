@@ -21,6 +21,15 @@ interface SocketContextValue {
   offerDraw: (gameId: string) => void;
   acceptDraw: (gameId: string) => void;
   declineDraw: (gameId: string) => void;
+  sendChatMessage: (gameId: string, text: string) => void;
+  acceptMatchInvite: (invite: {
+    id: string;
+    fromUid: string;
+    fromUsername: string;
+    timeControl?: TimeControlCategory;
+    initialSeconds?: number;
+    incrementSeconds?: number;
+  }) => Promise<ChessGame | null>;
 }
 
 const SocketContext = createContext<SocketContextValue | null>(null);
@@ -29,8 +38,6 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const { firebaseUser, playerProfile, soundEnabled } = useAuth();
   const wsRef = useRef<WebSocket | null>(null);
   const authenticatedRef = useRef(false);
-  const pendingPayloadsRef = useRef<unknown[]>([]);
-  const pendingErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ensureConnectedRef = useRef<(() => void) | null>(null);
 
   const [connected, setConnected] = useState(false);
@@ -50,8 +57,103 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   playerProfileRef.current = playerProfile;
   const activeGameRef = useRef(activeGame);
   activeGameRef.current = activeGame;
+  const inQueueRef = useRef(inQueue);
+  inQueueRef.current = inQueue;
+  const dismissedGameIdsRef = useRef<Set<string>>(new Set());
 
   const verifiedUid = firebaseUser?.emailVerified ? firebaseUser.uid : null;
+
+  const applyGameUpdate = useCallback((g: ChessGame, isMatchFound = false) => {
+    const current = activeGameRef.current;
+    if (
+      current &&
+      current.id === g.id &&
+      current.status === 'completed' &&
+      g.status !== 'completed'
+    ) {
+      return;
+    }
+    if (
+      current &&
+      current.id === g.id &&
+      current.status !== 'completed' &&
+      g.status !== 'completed' &&
+      (g.moves?.length || 0) < (current.moves?.length || 0)
+    ) {
+      return;
+    }
+
+    if (isMatchFound) {
+      setInQueue(false);
+      setQueueLabel(null);
+    }
+
+    if (
+      current?.id === g.id &&
+      current.status === 'waiting' &&
+      g.status === 'active'
+    ) {
+      playMoveSound(soundEnabledRef.current);
+    }
+
+    const prevLen = current?.id === g.id ? prevMovesLenRef.current : (g.moves?.length || 0);
+    const nextLen = g.moves?.length || 0;
+    if (current?.id === g.id) {
+      if (nextLen > prevLen) {
+        const lastSan = g.moves[nextLen - 1] || '';
+        const c = new Chess(g.fen);
+        if (g.status === 'completed') {
+          playGameEndSound(soundEnabledRef.current);
+        } else if (c.inCheck()) {
+          playCheckSound(soundEnabledRef.current);
+        } else if (lastSan.includes('x')) {
+          playCaptureSound(soundEnabledRef.current);
+        } else {
+          playMoveSound(soundEnabledRef.current);
+        }
+      } else if (g.status === 'completed' && current.status !== 'completed') {
+        playGameEndSound(soundEnabledRef.current);
+      }
+    }
+    prevMovesLenRef.current = nextLen;
+    setActiveGame(g);
+  }, []);
+
+  const applyServerMessage = useCallback(
+    (msg: Record<string, unknown>) => {
+      const type = String(msg.type || '');
+      if (type === 'online_players') {
+        setOnlinePlayers((msg.players as OnlinePlayer[]) || []);
+      } else if (type === 'queue_joined') {
+        setInQueue(true);
+        const tc = String(msg.timeControl || 'blitz').toUpperCase();
+        const mins = Math.floor(Number(msg.initialSeconds || 300) / 60);
+        const inc = Number(msg.incrementSeconds || 0);
+        setQueueLabel(`${tc} ${mins}+${inc}`);
+      } else if (type === 'queue_left') {
+        setInQueue(false);
+        setQueueLabel(null);
+      } else if (type === 'match_found' || type === 'game_state') {
+        if (msg.game) {
+          applyGameUpdate(msg.game as ChessGame, type === 'match_found');
+        }
+      } else if (type === 'game_persistence_error') {
+        if (msg.iamError) {
+          setIamError(String(msg.error || ''));
+        } else {
+          setSocketError(String(msg.error || 'Failed to persist match results.'));
+        }
+      } else if (type === 'error') {
+        const errMsg = String(msg.error || 'Match error.');
+        if (errMsg === 'Authenticate socket first.') {
+          authenticatedRef.current = false;
+          return;
+        }
+        setSocketError(errMsg);
+      }
+    },
+    [applyGameUpdate]
+  );
 
   // Load initial online players via REST even when guest
   useEffect(() => {
@@ -66,11 +168,6 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!verifiedUid) {
       authenticatedRef.current = false;
-      pendingPayloadsRef.current = [];
-      if (pendingErrorTimerRef.current) {
-        clearTimeout(pendingErrorTimerRef.current);
-        pendingErrorTimerRef.current = null;
-      }
       ensureConnectedRef.current = null;
       if (wsRef.current) {
         wsRef.current.close();
@@ -86,20 +183,108 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let syncTimer: ReturnType<typeof setTimeout> | null = null;
     let connecting = false;
-    let backoffMs = 1000;
+    let backoffMs = 1500;
+    let httpHealthy = false;
 
-    const clearPendingErrorTimer = () => {
-      if (pendingErrorTimerRef.current) {
-        clearTimeout(pendingErrorTimerRef.current);
-        pendingErrorTimerRef.current = null;
+    const updateConnectedState = () => {
+      if (cancelled) return;
+      setConnected(authenticatedRef.current || httpHealthy);
+    };
+
+    const syncViaHttp = async () => {
+      if (cancelled) return;
+      const currentUser = firebaseUserRef.current;
+      if (!currentUser || !currentUser.emailVerified) return;
+      try {
+        const token = await currentUser.getIdToken();
+        if (cancelled) return;
+        const profile = playerProfileRef.current;
+        const username =
+          profile?.username || currentUser.displayName || currentUser.email?.split('@')[0] || 'Player';
+        const rating = profile?.rating || 1200;
+        const params = new URLSearchParams({
+          username,
+          rating: String(rating),
+        });
+        const currentGame = activeGameRef.current;
+        if (currentGame?.id) {
+          params.set('gameId', currentGame.id);
+        }
+        const res = await fetch(`/api/realtime/sync?${params.toString()}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || !data?.ok) return;
+
+        httpHealthy = true;
+        setSocketError(null);
+        updateConnectedState();
+
+        if (Array.isArray(data.players)) {
+          setOnlinePlayers(data.players);
+        }
+        if (typeof data.inQueue === 'boolean') {
+          setInQueue(data.inQueue);
+          setQueueLabel(data.queueLabel || null);
+        }
+        if (data.game) {
+          const incoming = data.game as ChessGame;
+          const hadGame = Boolean(activeGameRef.current && activeGameRef.current.id === incoming.id);
+          const matchedFromQueue = Boolean(inQueueRef.current && incoming.status === 'active');
+          const newlyActive = Boolean(
+            !activeGameRef.current &&
+              incoming.status === 'active' &&
+              !dismissedGameIdsRef.current.has(incoming.id)
+          );
+          if (hadGame || matchedFromQueue || newlyActive) {
+            applyGameUpdate(incoming, matchedFromQueue || newlyActive);
+          }
+        }
+        if (data.persistenceError) {
+          if (data.persistenceError.iamError) {
+            setIamError(data.persistenceError.error);
+          } else if (data.persistenceError.error) {
+            setSocketError(data.persistenceError.error);
+          }
+        }
+      } catch {
+        // Ignore transient network poll failures
       }
+    };
+
+    const scheduleHttpSync = (immediate = false) => {
+      if (cancelled) return;
+      if (syncTimer) {
+        clearTimeout(syncTimer);
+        syncTimer = null;
+      }
+      const nextDelay = immediate
+        ? 50
+        : authenticatedRef.current
+          ? 12000
+          : inQueueRef.current || (activeGameRef.current && activeGameRef.current.status !== 'completed')
+            ? 1000
+            : 4000;
+
+      syncTimer = setTimeout(async () => {
+        syncTimer = null;
+        if (cancelled) return;
+        if (!authenticatedRef.current) {
+          await syncViaHttp();
+        }
+        scheduleHttpSync(false);
+      }, nextDelay);
     };
 
     const scheduleReconnect = () => {
       if (cancelled || reconnectTimer) return;
       const delay = backoffMs;
-      backoffMs = Math.min(5000, backoffMs + 1000);
+      backoffMs = Math.min(10000, backoffMs + 1500);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         void connect();
@@ -151,92 +336,29 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         ws.onmessage = (event) => {
           try {
-            const msg = JSON.parse(String(event.data));
+            const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
             if (msg.type === 'pong') return;
 
             if (msg.type === 'authenticated') {
               authenticatedRef.current = true;
-              backoffMs = 1000;
-              clearPendingErrorTimer();
-              setConnected(true);
+              backoffMs = 1500;
               setSocketError(null);
+              updateConnectedState();
 
               const currentActive = activeGameRef.current;
-              if (currentActive && currentActive.status !== 'completed') {
-                const alreadyQueuedJoin = pendingPayloadsRef.current.some(
-                  (p) =>
-                    typeof p === 'object' &&
-                    p !== null &&
-                    (p as { type?: string; gameId?: string }).type === 'join_game' &&
-                    (p as { gameId?: string }).gameId === currentActive.id
+              if (currentActive && currentActive.status !== 'completed' && ws.readyState === WebSocket.OPEN) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'join_game',
+                    gameId: currentActive.id,
+                    gameInit: currentActive,
+                  })
                 );
-                if (!alreadyQueuedJoin && ws.readyState === WebSocket.OPEN) {
-                  ws.send(
-                    JSON.stringify({
-                      type: 'join_game',
-                      gameId: currentActive.id,
-                      gameInit: currentActive,
-                    })
-                  );
-                }
-              }
-
-              if (pendingPayloadsRef.current.length > 0 && ws.readyState === WebSocket.OPEN) {
-                const queued = pendingPayloadsRef.current.splice(0, pendingPayloadsRef.current.length);
-                for (const item of queued) {
-                  ws.send(JSON.stringify(item));
-                }
               }
               return;
             }
 
-            if (msg.type === 'online_players') {
-              setOnlinePlayers(msg.players || []);
-            } else if (msg.type === 'queue_joined') {
-              setInQueue(true);
-              setQueueLabel(`${msg.timeControl.toUpperCase()} ${Math.floor(msg.initialSeconds / 60)}+${msg.incrementSeconds}`);
-            } else if (msg.type === 'queue_left') {
-              setInQueue(false);
-              setQueueLabel(null);
-            } else if (msg.type === 'match_found' || msg.type === 'game_state') {
-              if (msg.type === 'match_found') {
-                setInQueue(false);
-                setQueueLabel(null);
-              }
-              const g = msg.game as ChessGame;
-              const prevLen = prevMovesLenRef.current;
-              const nextLen = g.moves?.length || 0;
-              if (nextLen > prevLen) {
-                const lastSan = g.moves[nextLen - 1] || '';
-                const c = new Chess(g.fen);
-                if (g.status === 'completed') {
-                  playGameEndSound(soundEnabledRef.current);
-                } else if (c.inCheck()) {
-                  playCheckSound(soundEnabledRef.current);
-                } else if (lastSan.includes('x')) {
-                  playCaptureSound(soundEnabledRef.current);
-                } else {
-                  playMoveSound(soundEnabledRef.current);
-                }
-              } else if (g.status === 'completed' && prevLen > 0) {
-                playGameEndSound(soundEnabledRef.current);
-              }
-              prevMovesLenRef.current = nextLen;
-              setActiveGame(g);
-            } else if (msg.type === 'game_persistence_error') {
-              if (msg.iamError) {
-                setIamError(msg.error);
-              } else {
-                setSocketError(msg.error);
-              }
-            } else if (msg.type === 'error') {
-              if (msg.error === 'Authenticate socket first.') {
-                authenticatedRef.current = false;
-                setConnected(false);
-                return;
-              }
-              setSocketError(msg.error);
-            }
+            applyServerMessage(msg);
           } catch {
             // Ignore malformed socket message
           }
@@ -252,8 +374,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             wsRef.current = null;
           }
           authenticatedRef.current = false;
-          setConnected(false);
+          updateConnectedState();
           if (!cancelled) {
+            scheduleHttpSync(true);
             scheduleReconnect();
           }
         };
@@ -271,11 +394,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
-      backoffMs = 1000;
+      backoffMs = 1500;
       void connect();
     };
 
     ensureConnectedRef.current = ensureConnected;
+    void syncViaHttp();
+    scheduleHttpSync(false);
     void connect();
 
     heartbeatTimer = setInterval(() => {
@@ -289,6 +414,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const currentWs = wsRef.current;
       if (!currentWs || currentWs.readyState === WebSocket.CLOSED || currentWs.readyState === WebSocket.CLOSING) {
         ensureConnected();
+        void syncViaHttp();
       }
     };
 
@@ -300,9 +426,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       cancelled = true;
       ensureConnectedRef.current = null;
       authenticatedRef.current = false;
-      clearPendingErrorTimer();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (syncTimer) clearTimeout(syncTimer);
       window.removeEventListener('focus', handleWakeup);
       window.removeEventListener('online', handleWakeup);
       document.removeEventListener('visibilitychange', handleWakeup);
@@ -311,7 +437,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         wsRef.current = null;
       }
     };
-  }, [verifiedUid]);
+  }, [verifiedUid, applyGameUpdate, applyServerMessage]);
 
   // Keep live presence synced when profile loads or rating updates without tearing down socket
   useEffect(() => {
@@ -328,30 +454,68 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [playerProfile?.username, playerProfile?.rating]);
 
-  const sendPayload = useCallback((payload: unknown) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN && authenticatedRef.current) {
+  const sendPayload = useCallback(
+    (payload: Record<string, unknown>) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && authenticatedRef.current) {
+        setSocketError(null);
+        ws.send(JSON.stringify(payload));
+        return;
+      }
+
+      const currentUser = firebaseUserRef.current;
+      if (!currentUser || !currentUser.emailVerified) {
+        setSocketError('Sign in with a verified email account to play online.');
+        return;
+      }
+
       setSocketError(null);
-      ws.send(JSON.stringify(payload));
-      return;
-    }
+      ensureConnectedRef.current?.();
 
-    if (pendingPayloadsRef.current.length >= 20) {
-      pendingPayloadsRef.current.shift();
-    }
-    pendingPayloadsRef.current.push(payload);
-    setSocketError(null);
-    ensureConnectedRef.current?.();
-
-    if (!pendingErrorTimerRef.current) {
-      pendingErrorTimerRef.current = setTimeout(() => {
-        pendingErrorTimerRef.current = null;
-        if (pendingPayloadsRef.current.length > 0 && !authenticatedRef.current) {
-          setSocketError('Real-time match connection is reconnecting. Please try again in a moment.');
+      void (async () => {
+        try {
+          const token = await currentUser.getIdToken();
+          const profile = playerProfileRef.current;
+          const res = await fetch('/api/realtime/action', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              ...payload,
+              username:
+                profile?.username || currentUser.displayName || currentUser.email?.split('@')[0] || 'Player',
+              rating: profile?.rating || 1200,
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) {
+            setSocketError(data?.error || 'Unable to reach match server. Please try again.');
+            return;
+          }
+          setConnected(true);
+          if (Array.isArray(data?.players)) {
+            setOnlinePlayers(data.players);
+          }
+          if (typeof data?.inQueue === 'boolean') {
+            setInQueue(data.inQueue);
+            setQueueLabel(data.queueLabel || null);
+          }
+          if (Array.isArray(data?.events)) {
+            for (const evt of data.events) {
+              applyServerMessage(evt as Record<string, unknown>);
+            }
+          } else if (data?.game) {
+            applyGameUpdate(data.game as ChessGame, false);
+          }
+        } catch {
+          setSocketError('Unable to reach match server. Please check your connection and try again.');
         }
-      }, 6000);
-    }
-  }, []);
+      })();
+    },
+    [applyGameUpdate, applyServerMessage]
+  );
 
   const joinQueue = (timeControl: TimeControlCategory, initialSeconds: number, incrementSeconds: number) => {
     sendPayload({ type: 'join_queue', timeControl, initialSeconds, incrementSeconds });
@@ -364,12 +528,16 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const joinGameRoom = (gameId: string, gameInit?: ChessGame) => {
+    dismissedGameIdsRef.current.delete(gameId);
     prevMovesLenRef.current = gameInit?.moves?.length || 0;
     if (gameInit) setActiveGame(gameInit);
     sendPayload({ type: 'join_game', gameId, gameInit });
   };
 
   const clearActiveGame = () => {
+    if (activeGameRef.current?.id && activeGameRef.current.status !== 'waiting') {
+      dismissedGameIdsRef.current.add(activeGameRef.current.id);
+    }
     prevMovesLenRef.current = 0;
     setActiveGame(null);
   };
@@ -382,6 +550,47 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const offerDraw = (gameId: string) => sendPayload({ type: 'offer_draw', gameId });
   const acceptDraw = (gameId: string) => sendPayload({ type: 'accept_draw', gameId });
   const declineDraw = (gameId: string) => sendPayload({ type: 'decline_draw', gameId });
+  const sendChatMessage = (gameId: string, text: string) => sendPayload({ type: 'chat_message', gameId, text });
+
+  const acceptMatchInvite = async (invite: {
+    id: string;
+    fromUid: string;
+    fromUsername: string;
+    timeControl?: TimeControlCategory;
+    initialSeconds?: number;
+    incrementSeconds?: number;
+  }): Promise<ChessGame | null> => {
+    const currentUser = firebaseUserRef.current;
+    if (!currentUser || !currentUser.emailVerified) return null;
+    const token = await currentUser.getIdToken();
+    const profile = playerProfileRef.current;
+    const res = await fetch('/api/realtime/action', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        type: 'accept_match_invite',
+        inviteId: invite.id,
+        fromUid: invite.fromUid,
+        fromUsername: invite.fromUsername,
+        timeControl: invite.timeControl || 'blitz',
+        initialSeconds: invite.initialSeconds || 300,
+        incrementSeconds: invite.incrementSeconds || 2,
+        username: profile?.username || currentUser.displayName || 'Player',
+        rating: profile?.rating || 1200,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.game) {
+      throw new Error(data?.error || 'Unable to start invited match.');
+    }
+    const createdGame = data.game as ChessGame;
+    dismissedGameIdsRef.current.delete(createdGame.id);
+    applyGameUpdate(createdGame, true);
+    return createdGame;
+  };
 
   return (
     <SocketContext.Provider
@@ -402,6 +611,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         offerDraw,
         acceptDraw,
         declineDraw,
+        sendChatMessage,
+        acceptMatchInvite,
       }}
     >
       {children}
